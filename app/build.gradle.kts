@@ -1,3 +1,8 @@
+import java.io.BufferedOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -54,7 +59,7 @@ dependencies {
 // أربيجو: 523.25، 659.25، 783.99، 1046.50، 783.99، 1046.50 هرتز
 // عند 0، 0.18، 0.36، 0.54، 0.85، 1.05 ثانية؛ المدة 2.2 ثانية،
 // 44100Hz أحادي 16-bit، موجات جيبية بتوافقيات وغلاف exp(-3.2t).
-fun writeNotificationTone(toneFile: java.io.File) {
+fun writeNotificationTone(toneFile: File) {
     val sampleRate = 44100
     val frameCount = (sampleRate * 2.2).toInt()
     val notes = listOf(
@@ -68,8 +73,8 @@ fun writeNotificationTone(toneFile: java.io.File) {
     val harmonics = listOf(1 to 0.42, 2 to 0.15, 3 to 0.05)
     val dataSize = frameCount * 2
     toneFile.parentFile.mkdirs()
-    java.io.DataOutputStream(
-        java.io.BufferedOutputStream(java.io.FileOutputStream(toneFile))
+    DataOutputStream(
+        BufferedOutputStream(FileOutputStream(toneFile))
     ).use { out ->
         fun writeIntLE(value: Int) {
             out.write(value and 0xff)
