@@ -41,6 +41,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import com.waqas.sudanprovider.data.AgreementType
 import com.waqas.sudanprovider.data.Catalog
 import com.waqas.sudanprovider.data.GeoPoint
 import com.waqas.sudanprovider.data.LocalStore
@@ -53,7 +54,12 @@ import com.waqas.sudanprovider.data.OrderEventKind
 import com.waqas.sudanprovider.data.OrderEventLogic
 import com.waqas.sudanprovider.data.OrderLogic
 import com.waqas.sudanprovider.data.OrderStatus
+import com.waqas.sudanprovider.data.OrderSection
 import com.waqas.sudanprovider.data.Pricing
+import com.waqas.sudanprovider.data.ProtocolActionSpec
+import com.waqas.sudanprovider.data.ProtocolLogic
+import com.waqas.sudanprovider.data.ProtocolStage
+import com.waqas.sudanprovider.data.ProviderProtocolAction
 import com.waqas.sudanprovider.data.Profile
 import com.waqas.sudanprovider.data.Provider
 import com.waqas.sudanprovider.data.ProviderLogic
@@ -61,6 +67,7 @@ import com.waqas.sudanprovider.data.ProviderProduct
 import com.waqas.sudanprovider.data.ProviderType
 import com.waqas.sudanprovider.data.ServerSettings
 import com.waqas.sudanprovider.net.FirebaseClient
+import com.waqas.sudanprovider.net.FirestoreJson
 import com.waqas.sudanprovider.net.FirebaseException
 import com.waqas.sudanprovider.ui.Design
 import com.waqas.sudanprovider.ui.DrawnMapView
@@ -100,6 +107,11 @@ class MainActivity : Activity() {
     private var dataLoadAttempted: Boolean = false
     /** مرشح شاشة الطلبات: 0 الكل، 1 جديدة، 2 قيد التنفيذ، 3 منتهية. */
     private var ordersFilter: Int = 0
+    /**
+     * قسم الطلبات المعروض (مطاعم/بقالة/صيدلية/ترحيل مدارس)؛
+     * null قبل اختيار المقدم، فيُفتح قسم نوع خدمته هو أولًا.
+     */
+    private var ordersSection: OrderSection? = null
     private var screenKind: String = "orders"
     /** الواجهة في المقدمة الآن؛ التحديث التلقائي يعمل عندها فقط. */
     private var activityResumed: Boolean = false

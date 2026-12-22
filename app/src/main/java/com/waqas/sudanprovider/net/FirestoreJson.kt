@@ -5,7 +5,9 @@ import com.waqas.sudanprovider.data.MemberStatus
 import com.waqas.sudanprovider.data.Order
 import com.waqas.sudanprovider.data.OrderLine
 import com.waqas.sudanprovider.data.OrderLogic
+import com.waqas.sudanprovider.data.AgreementType
 import com.waqas.sudanprovider.data.OrderStatus
+import com.waqas.sudanprovider.data.ProtocolStage
 import com.waqas.sudanprovider.data.Provider
 import com.waqas.sudanprovider.data.ProviderProduct
 import com.waqas.sudanprovider.data.ProviderType
@@ -158,6 +160,22 @@ object FirestoreJson {
         "pickupPhotoAt" to order.pickupPhotoAt,
         "deliveryPhoto" to order.deliveryPhoto,
         "deliveryPhotoAt" to order.deliveryPhotoAt,
+        // حقول بروتوكول الخدمات الموحدة الاختيارية حرفيًا
+        "serviceType" to order.serviceType.ifBlank { order.providerType },
+        "protocolStage" to order.protocolStage,
+        "agreementType" to order.agreementType,
+        "agreementPrice" to order.agreementPrice,
+        "agreementStart" to order.agreementStart,
+        "agreementEnd" to order.agreementEnd,
+        "pickupTime" to order.pickupTime,
+        "returnTime" to order.returnTime,
+        "studentName" to order.studentName,
+        "schoolName" to order.schoolName,
+        "prescriptionPhoto" to order.prescriptionPhoto,
+        "confirmedPrice" to order.confirmedPrice,
+        "substituteNote" to order.substituteNote,
+        "availabilityNote" to order.availabilityNote,
+        "driverName" to order.driverName,
         // توافق مع طلبات v1.1.0 والتجريبية
         "localId" to order.id,
         "type" to order.type.name,
@@ -191,8 +209,11 @@ object FirestoreJson {
             lines = OrderLogic.parseItemsText(itemsText)
         }
         val providerType = fields.str("providerType")
+        val serviceType = fields.str("serviceType")
         val type = ServiceType.values().firstOrNull { it.name == fields.str("type") }
-            ?: if (providerType.isNotBlank()) {
+            ?: if (serviceType.isNotBlank()) {
+                ProviderType.fromServer(serviceType).serviceType
+            } else if (providerType.isNotBlank()) {
                 ProviderType.fromServer(providerType).serviceType
             } else {
                 ServiceType.GROCERY
@@ -243,7 +264,22 @@ object FirestoreJson {
             pickupPhoto = fields.str("pickupPhoto"),
             pickupPhotoAt = fields.long("pickupPhotoAt"),
             deliveryPhoto = fields.str("deliveryPhoto"),
-            deliveryPhotoAt = fields.long("deliveryPhotoAt")
+            deliveryPhotoAt = fields.long("deliveryPhotoAt"),
+            serviceType = serviceType,
+            protocolStage = fields.str("protocolStage"),
+            agreementType = fields.str("agreementType"),
+            agreementPrice = fields.long("agreementPrice"),
+            agreementStart = fields.long("agreementStart"),
+            agreementEnd = fields.long("agreementEnd"),
+            pickupTime = fields.str("pickupTime"),
+            returnTime = fields.str("returnTime"),
+            studentName = fields.str("studentName"),
+            schoolName = fields.str("schoolName"),
+            prescriptionPhoto = fields.str("prescriptionPhoto"),
+            confirmedPrice = fields.long("confirmedPrice"),
+            substituteNote = fields.str("substituteNote"),
+            availabilityNote = fields.str("availabilityNote"),
+            driverName = fields.str("driverName")
         )
     }
 
@@ -329,8 +365,9 @@ object FirestoreJson {
 
     /**
      * الحقول الوحيدة التي يكتبها المقدم عند تغيير حالة طلبه:
-     * الحالة وطابع مرحلتها وupdatedAt، وسبب الإلغاء عند الإلغاء،
-     * كما تسمح قواعد الأمان حرفيًا.
+     * الحالة ومرحلة بروتوكولها وطابعها وupdatedAt، وسبب الإلغاء
+     * عند الإلغاء، كما تسمح قواعد الأمان حرفيًا. القبول يبقي
+     * المرحلة `requested` حتى يبدأ التحضير فتصير `preparing`.
      */
     fun providerOrderPatch(
         status: OrderStatus,
@@ -342,17 +379,148 @@ object FirestoreJson {
             "updatedAt" to now
         )
         when (status) {
-            OrderStatus.ACCEPTED -> patch["acceptedAt"] = now
-            OrderStatus.PREPARING -> patch["preparingAt"] = now
-            OrderStatus.READY -> patch["readyAt"] = now
+            OrderStatus.ACCEPTED -> {
+                patch["acceptedAt"] = now
+                patch["protocolStage"] = ProtocolStage.REQUESTED.serverValue
+            }
+            OrderStatus.PREPARING -> {
+                patch["preparingAt"] = now
+                patch["protocolStage"] = ProtocolStage.PREPARING.serverValue
+            }
+            OrderStatus.READY -> {
+                patch["readyAt"] = now
+                patch["protocolStage"] = ProtocolStage.READY.serverValue
+            }
             OrderStatus.CANCELLED -> {
                 patch["cancelledAt"] = now
                 patch["cancelReason"] = cancelReason
+                patch["protocolStage"] = ProtocolStage.CANCELLED.serverValue
             }
             else -> Unit
         }
         return patch
     }
+
+    // ---------- رقع بروتوكولات الخدمات عند المقدم ----------
+    // كل رقعة تكتب حقول انتقالها وحدها كما تسمح قواعد الأمان:
+    // لا serviceType ولا studentName ولا schoolName ولا
+    // prescriptionPhoto، فهي حقول العميل لا يمسّها المقدم.
+
+    /**
+     * عرض اتفاق ترحيل المدارس: سعر الفترة بحسب نوعه وبدايته
+     * ونهايته millis ووقتا الاستلام والعودة واسم السائق،
+     * فيصير الطلب `accepted` بمرحلة `agreement_offered`
+     * بانتظار تأكيد العميل.
+     */
+    fun providerAgreementPatch(
+        now: Long,
+        agreementType: AgreementType,
+        agreementPrice: Long,
+        agreementStart: Long,
+        agreementEnd: Long,
+        pickupTime: String,
+        returnTime: String,
+        driverName: String
+    ): Map<String, Any?> = linkedMapOf(
+        "status" to OrderStatus.ACCEPTED.serverValue,
+        "protocolStage" to ProtocolStage.AGREEMENT_OFFERED.serverValue,
+        "agreementType" to agreementType.serverValue,
+        "agreementPrice" to agreementPrice,
+        "agreementStart" to agreementStart,
+        "agreementEnd" to agreementEnd,
+        "pickupTime" to pickupTime,
+        "returnTime" to returnTime,
+        "driverName" to driverName,
+        "acceptedAt" to now,
+        "updatedAt" to now
+    )
+
+    /**
+     * «رحلة اليوم جاهزة» بعد تفعيل العميل للاتفاق: الحالة
+     * `ready` ليراها السائق/المندوب، والمرحلة `trip_ready`.
+     */
+    fun providerTripReadyPatch(now: Long): Map<String, Any?> = linkedMapOf(
+        "status" to OrderStatus.READY.serverValue,
+        "protocolStage" to ProtocolStage.TRIP_READY.serverValue,
+        "readyAt" to now,
+        "updatedAt" to now
+    )
+
+    /**
+     * تأكيد الصيدلية للتوفر والسعر النهائي والبديل إن وُجد:
+     * ببديل تصير المرحلة `substitution_offered`، وبلا بديل
+     * تبقى `availability_check` مع `confirmedPrice` بانتظار
+     * تأكيد العميل للسعر. الحالة العامة لا تتغير قبل تأكيده.
+     */
+    fun providerPharmacyConfirmPatch(
+        now: Long,
+        confirmedPrice: Long,
+        availabilityNote: String,
+        substituteNote: String
+    ): Map<String, Any?> = linkedMapOf(
+        "protocolStage" to if (substituteNote.isBlank()) {
+            ProtocolStage.AVAILABILITY_CHECK.serverValue
+        } else {
+            ProtocolStage.SUBSTITUTION_OFFERED.serverValue
+        },
+        "confirmedPrice" to confirmedPrice,
+        "availabilityNote" to availabilityNote,
+        "substituteNote" to substituteNote,
+        "updatedAt" to now
+    )
+
+    /**
+     * تأكيد البقالة توفر كل الأصناف وبدء التحضير مباشرة:
+     * الحالة والمرحلة `preparing` مع طابعي القبول والتحضير.
+     */
+    fun providerGroceryAvailablePatch(
+        now: Long,
+        availabilityNote: String = ""
+    ): Map<String, Any?> {
+        val patch = linkedMapOf<String, Any?>(
+            "status" to OrderStatus.PREPARING.serverValue,
+            "protocolStage" to ProtocolStage.PREPARING.serverValue,
+            "acceptedAt" to now,
+            "preparingAt" to now,
+            "updatedAt" to now
+        )
+        if (availabilityNote.isNotBlank()) {
+            patch["availabilityNote"] = availabilityNote
+        }
+        return patch
+    }
+
+    /**
+     * عرض البقالة استبدال صنف غير متوفر بملاحظة البديل،
+     * وسعر مؤكد اختياري إن تغيّر الإجمالي، بانتظار موافقة
+     * العميل بمرحلة `substitution_offered`.
+     */
+    fun providerGrocerySubstitutePatch(
+        now: Long,
+        substituteNote: String,
+        confirmedPrice: Long = 0L,
+        availabilityNote: String = ""
+    ): Map<String, Any?> {
+        val patch = linkedMapOf<String, Any?>(
+            "protocolStage" to ProtocolStage.SUBSTITUTION_OFFERED.serverValue,
+            "substituteNote" to substituteNote,
+            "availabilityNote" to availabilityNote,
+            "updatedAt" to now
+        )
+        if (confirmedPrice > 0L) patch["confirmedPrice"] = confirmedPrice
+        return patch
+    }
+
+    /**
+     * بدء التحضير بعد تأكيد العميل للسعر أو موافقته على
+     * البديل (صيدلية وبقالة): الحالة والمرحلة `preparing`.
+     */
+    fun providerPreparePatch(now: Long): Map<String, Any?> = linkedMapOf(
+        "status" to OrderStatus.PREPARING.serverValue,
+        "protocolStage" to ProtocolStage.PREPARING.serverValue,
+        "preparingAt" to now,
+        "updatedAt" to now
+    )
 
     // ---------- حجوزات ترحيل المدارس ----------
 

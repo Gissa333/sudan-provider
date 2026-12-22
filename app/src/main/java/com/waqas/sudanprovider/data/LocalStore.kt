@@ -193,6 +193,21 @@ class LocalStore(context: Context) {
                 .put("pickupPhotoAt", order.pickupPhotoAt)
                 .put("deliveryPhoto", order.deliveryPhoto)
                 .put("deliveryPhotoAt", order.deliveryPhotoAt)
+                .put("serviceType", order.serviceType)
+                .put("protocolStage", order.protocolStage)
+                .put("agreementType", order.agreementType)
+                .put("agreementPrice", order.agreementPrice)
+                .put("agreementStart", order.agreementStart)
+                .put("agreementEnd", order.agreementEnd)
+                .put("pickupTime", order.pickupTime)
+                .put("returnTime", order.returnTime)
+                .put("studentName", order.studentName)
+                .put("schoolName", order.schoolName)
+                .put("prescriptionPhoto", order.prescriptionPhoto)
+                .put("confirmedPrice", order.confirmedPrice)
+                .put("substituteNote", order.substituteNote)
+                .put("availabilityNote", order.availabilityNote)
+                .put("driverName", order.driverName)
         }
 
         fun orderFromJson(json: JSONObject): Order? {
@@ -257,7 +272,22 @@ class LocalStore(context: Context) {
                     pickupPhoto = json.optString("pickupPhoto"),
                     pickupPhotoAt = json.optLong("pickupPhotoAt"),
                     deliveryPhoto = json.optString("deliveryPhoto"),
-                    deliveryPhotoAt = json.optLong("deliveryPhotoAt")
+                    deliveryPhotoAt = json.optLong("deliveryPhotoAt"),
+                    serviceType = json.optString("serviceType"),
+                    protocolStage = json.optString("protocolStage"),
+                    agreementType = json.optString("agreementType"),
+                    agreementPrice = json.optLong("agreementPrice"),
+                    agreementStart = json.optLong("agreementStart"),
+                    agreementEnd = json.optLong("agreementEnd"),
+                    pickupTime = json.optString("pickupTime"),
+                    returnTime = json.optString("returnTime"),
+                    studentName = json.optString("studentName"),
+                    schoolName = json.optString("schoolName"),
+                    prescriptionPhoto = json.optString("prescriptionPhoto"),
+                    confirmedPrice = json.optLong("confirmedPrice"),
+                    substituteNote = json.optString("substituteNote"),
+                    availabilityNote = json.optString("availabilityNote"),
+                    driverName = json.optString("driverName")
                 )
             } catch (e: Exception) {
                 null

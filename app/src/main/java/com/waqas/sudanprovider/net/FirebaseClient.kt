@@ -177,6 +177,16 @@ class FirebaseClient(private val settings: ServerSettings) {
         )
     }
 
+    /**
+     * يكتب رقعة انتقال بروتوكول خدمة واحدة (عرض اتفاق، رحلة
+     * جاهزة، تأكيد توفر وسعر، عرض استبدال، بدء تحضير) بحقولها
+     * وحدها كما بنتها FirestoreJson وتسمح قواعد الأمان.
+     */
+    fun updateOrderProtocol(serverId: String, patch: Map<String, Any?>) {
+        ensureFreshToken()
+        patchDocument("orders", serverId, patch)
+    }
+
     // ---------- مستند العضو ----------
 
     /**

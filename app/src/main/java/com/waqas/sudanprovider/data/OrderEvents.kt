@@ -14,7 +14,13 @@ enum class OrderEventKind {
     COURIER_ASSIGNED,
 
     /** سُلّم الطلب للعميل؛ حدث مستقل لا يُدمج في تغيّر الحالة العام. */
-    DELIVERED
+    DELIVERED,
+
+    /**
+     * انتقل بروتوكول خدمة الطلب مرحلة دون تغيّر حالته العامة:
+     * تأكيد العميل للاتفاق أو السعر أو البديل مثلًا.
+     */
+    PROTOCOL_CHANGED
 }
 
 /**
@@ -32,7 +38,12 @@ data class OrderEvent(
     val toStatus: OrderStatus,
     val courierName: String = "",
     val courierId: String = "",
-    val total: Long = 0L
+    val total: Long = 0L,
+    /** مرحلتا البروتوكول قبل الانتقال وبعده بقيمتي الخادم. */
+    val fromProtocolStage: String = "",
+    val toProtocolStage: String = "",
+    /** اسم مرحلة البروتوكول الجديدة كما يراه المقدم. */
+    val protocolStageLabel: String = ""
 ) {
     val fingerprint: String
         get() = OrderEventLogic.fingerprint(
@@ -40,7 +51,9 @@ data class OrderEvent(
             orderId = orderId,
             fromStatus = fromStatus,
             toStatus = toStatus,
-            courierIdentity = courierId.ifBlank { courierName }
+            courierIdentity = courierId.ifBlank { courierName },
+            fromProtocolStage = fromProtocolStage,
+            toProtocolStage = toProtocolStage
         )
 
     /** عنوان الإشعار المنبثق وإشعار ستار الهاتف. */
@@ -50,6 +63,7 @@ data class OrderEvent(
             OrderEventKind.STATUS_CHANGED -> "تغيّرت حالة طلب"
             OrderEventKind.COURIER_ASSIGNED -> "أُسند مندوب إلى طلب"
             OrderEventKind.DELIVERED -> "تم تسليم طلب"
+            OrderEventKind.PROTOCOL_CHANGED -> "تغيّرت مرحلة طلب"
         }
 
     /** نص الإشعار: العميل والحالة أو المندوب بحسب نوع الحدث. */
@@ -67,6 +81,9 @@ data class OrderEvent(
                 }
                 OrderEventKind.DELIVERED ->
                     "سُلّم طلب $customer للعميل بنجاح."
+                OrderEventKind.PROTOCOL_CHANGED ->
+                    "طلب $customer صار: " +
+                        protocolStageLabel.ifBlank { toProtocolStage } + "."
             }
         }
 }
@@ -76,6 +93,8 @@ data class OrderEvent(
  * للاختبار دون أندرويد. يقارن القائمة المعروضة فعلًا بالقائمة
  * الطازجة من الخادم، ولا يعدّ تغيّر موقع المندوب أو طابع
  * التحديث أو وصول صورة إثبات حدثًا يستحق إشعارًا صاخبًا.
+ * انتقال مرحلة البروتوكول حدث إلزامي بالنغمة نفسها متى لم
+ * يرافقه تغيّر حالة عامة يُشعَر به أصلًا، فلا إشعار مكرر.
  */
 object OrderEventLogic {
 
@@ -136,7 +155,35 @@ object OrderEventLogic {
                         toStatus = order.status,
                         courierName = order.courierName,
                         courierId = order.courierId,
-                        total = order.total
+                        total = order.total,
+                        fromProtocolStage =
+                            ProtocolLogic.effectiveStage(before).serverValue,
+                        toProtocolStage =
+                            ProtocolLogic.effectiveStage(order).serverValue,
+                        protocolStageLabel = ProtocolLogic.stageLabel(order)
+                    )
+                )
+            } else if (
+                ProtocolLogic.effectiveStage(before) !=
+                ProtocolLogic.effectiveStage(order)
+            ) {
+                // انتقال بروتوكول بلا تغيّر حالة: تأكيد العميل
+                // للاتفاق أو السعر أو البديل. إشعار إلزامي بالنغمة.
+                events.add(
+                    OrderEvent(
+                        kind = OrderEventKind.PROTOCOL_CHANGED,
+                        orderId = key,
+                        customerName = order.customerName,
+                        fromStatus = before.status,
+                        toStatus = order.status,
+                        courierName = order.courierName,
+                        courierId = order.courierId,
+                        total = order.total,
+                        fromProtocolStage =
+                            ProtocolLogic.effectiveStage(before).serverValue,
+                        toProtocolStage =
+                            ProtocolLogic.effectiveStage(order).serverValue,
+                        protocolStageLabel = ProtocolLogic.stageLabel(order)
                     )
                 )
             }
@@ -195,7 +242,9 @@ object OrderEventLogic {
         orderId: String,
         fromStatus: OrderStatus?,
         toStatus: OrderStatus,
-        courierIdentity: String
+        courierIdentity: String,
+        fromProtocolStage: String = "",
+        toProtocolStage: String = ""
     ): String = when (kind) {
         OrderEventKind.NEW_ORDER -> "new|$orderId"
         OrderEventKind.STATUS_CHANGED ->
@@ -204,6 +253,8 @@ object OrderEventLogic {
             "delivered|$orderId|${fromStatus?.serverValue ?: ""}->${toStatus.serverValue}"
         OrderEventKind.COURIER_ASSIGNED ->
             "courier|$orderId|${courierIdentity.trim()}"
+        OrderEventKind.PROTOCOL_CHANGED ->
+            "protocol|$orderId|${fromProtocolStage.trim()}->${toProtocolStage.trim()}"
     }
 }
 

@@ -147,7 +147,28 @@ data class Order(
     var pickupPhoto: String = "",
     var pickupPhotoAt: Long = 0L,
     var deliveryPhoto: String = "",
-    var deliveryPhotoAt: Long = 0L
+    var deliveryPhotoAt: Long = 0L,
+    // حقول بروتوكول الخدمات الموحدة (اختيارية؛ فارغة/صفر في
+    // الطلبات القديمة والتي لا تخصها): نوع الخدمة ومرحلة
+    // بروتوكولها، واتفاق ترحيل المدارس وسعره وفترته ووقتاه
+    // وطالبه ومدرسته وسائقه، وروشتة الصيدلية وسعرها المؤكد
+    // وملاحظتا البديل والتوفر. الأسعار Long والأزمنة millis،
+    // ووقتا الاستلام والعودة نص HH:mm.
+    var serviceType: String = "",
+    var protocolStage: String = "",
+    var agreementType: String = "",
+    var agreementPrice: Long = 0L,
+    var agreementStart: Long = 0L,
+    var agreementEnd: Long = 0L,
+    var pickupTime: String = "",
+    var returnTime: String = "",
+    var studentName: String = "",
+    var schoolName: String = "",
+    var prescriptionPhoto: String = "",
+    var confirmedPrice: Long = 0L,
+    var substituteNote: String = "",
+    var availabilityNote: String = "",
+    var driverName: String = ""
 ) {
     /** طلب من مقدم خدمة حقيقي على الخادم، لا من البيانات التجريبية. */
     val isRealProviderOrder: Boolean get() = providerId.isNotBlank()
@@ -164,6 +185,8 @@ data class Order(
         get() = pickupPhoto.isNotBlank() || pickupPhotoAt > 0L
     val hasDeliveryPhoto: Boolean
         get() = deliveryPhoto.isNotBlank() || deliveryPhotoAt > 0L
+    val hasPrescriptionPhoto: Boolean
+        get() = prescriptionPhoto.isNotBlank()
 
     /**
      * الحالة الفعلية المعروضة. طلبات الخادم والمقدمين الحقيقيين
@@ -282,6 +305,24 @@ object OrderLogic {
             field(order.deliveryPhoto.length)
             field(order.deliveryPhoto.hashCode())
             field(order.deliveryPhotoAt)
+            // حقول بروتوكول الخدمة: تغيّر أي منها (مرحلة، اتفاق،
+            // سعر مؤكد، بديل) تغيّر فعلي يعيد رسم القسم والتفاصيل.
+            field(order.serviceType)
+            field(order.protocolStage)
+            field(order.agreementType)
+            field(order.agreementPrice)
+            field(order.agreementStart)
+            field(order.agreementEnd)
+            field(order.pickupTime)
+            field(order.returnTime)
+            field(order.studentName)
+            field(order.schoolName)
+            field(order.prescriptionPhoto.length)
+            field(order.prescriptionPhoto.hashCode())
+            field(order.confirmedPrice)
+            field(order.substituteNote)
+            field(order.availabilityNote)
+            field(order.driverName)
         }
         return builder.toString()
     }
