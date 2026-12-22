@@ -1,0 +1,41 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/sudan-provider.apk
+          ls -lh dist/
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sudan-provider-apk
+          path: dist/sudan-provider.apk
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.0 dist/sudan-provider.apk --title "تطبيق خدماتنا — مقدم الخدمة v1.0.0" --notes "ملف APK جاهز للتثبيت. © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة." || gh release upload v1.0.0 dist/sudan-provider.apk --clobber
