@@ -16,12 +16,6 @@ android {
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }
 
-    // نغمة الإشعار WAV تبقى غير مضغوطة حتى تُقرأ كملف مباشرة
-    // لقناة الإشعارات ومشغّل النغمة داخل التطبيق.
-    androidResources {
-        noCompress += listOf("wav")
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = false
