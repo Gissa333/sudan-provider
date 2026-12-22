@@ -1,0 +1,366 @@
+rules_version = '2';
+
+// قواعد أمان قاعدة بيانات منظومة «خدماتنا» الثلاثية
+// © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
+//
+// ثلاثة تطبيقات على خادم خاص واحد مدمج: العميل، ومقدم الخدمة،
+// والتوصيل. هذه القواعد هي الحماية، والنموذج الموحد حرفيًا:
+// - users/{uid}: email,name,phone,district,status(active/frozen),
+//   role(member/admin),accountType(customer/provider/courier),
+//   createdAt,lastLoginAt (الأزمنة millis).
+// - providers/{providerUid}: ownerId,name,type(restaurant/grocery/
+//   pharmacy/school_transport/other),description,district,address,
+//   phone,deliveryFee,minOrder,open,lat,lng,createdAt,updatedAt.
+// - products/{autoId}: providerId,providerName,providerType,
+//   category,name,description,price,available,createdAt,updatedAt.
+// - couriers/{uid}: ownerId,name,phone,vehicle,available,lat,lng,
+//   createdAt,updatedAt.
+// - orders: ownerId,customerName,customerPhone,customerDistrict,
+//   customerAddress,customerLat,customerLng,providerId,providerName,
+//   providerType,providerDistrict,providerAddress,providerPhone,
+//   providerLat,providerLng,itemsText,subtotal,deliveryFee,total,
+//   status,createdAt,updatedAt,acceptedAt,preparingAt,readyAt,
+//   pickedUpAt,onTheWayAt,deliveredAt,cancelledAt,cancelReason,
+//   courierId,courierName,courierPhone,courierLat,courierLng,
+//   courierUpdatedAt,courierArrivedAt. الحالات الموحدة: pending,
+//   accepted,preparing,ready,picked_up,on_the_way,delivered,
+//   cancelled (والقديمة REVIEW وغيرها مقروءة؛ إلغاؤها من العميل
+//   في مرحلة الانتظار مسموح كما في pending).
+// - school_bookings كما هي من قبل.
+// الأسعار أعداد صحيحة، والإحداثيات أعداد عشرية.
+//
+// ملحوظة list: تُقيَّم القاعدة على كل مستند مرجع، لذا شروط
+// القراءة قابلة للإثبات من استعلامات المساواة المستعملة فعلًا:
+// ownerId==uid للعميل، providerId==uid للمقدم، courierId==uid
+// للمندوب، وstatus=='ready' مع courierId=='' لطلبات التوصيل
+// الجاهزة غير المسندة، والأدمن بلا شرط.
+// حذف الطلبات للأدمن فقط؛ العميل يلغي ولا يحذف.
+// انسخ هذا الملف إلى Firebase Console ← Firestore Database ← Rules ← Publish.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function memberDocExists() {
+      return signedIn() && exists(memberPath());
+    }
+
+    // عضو فعّال غير مجمّد: شرط إنشاء أي طلب أو حجز أو مستند مقدم/مندوب.
+    function memberActive() {
+      return memberDocExists()
+        && get(memberPath()).data.status == 'active';
+    }
+
+    // الأدمن يعيّنه صاحب التطبيق يدويًا في مستند عضوه.
+    function isAdmin() {
+      return memberDocExists()
+        && get(memberPath()).data.role == 'admin';
+    }
+
+    // مندوب توصيل: نوع حسابه courier أو له مستند couriers/{uid}.
+    function isCourier() {
+      return signedIn()
+        && ((memberDocExists()
+              && get(memberPath()).data.get('accountType', '') == 'courier')
+            || exists(/databases/$(database)/documents/couriers/$(request.auth.uid)));
+    }
+
+    // تقييد حقول التحديث يكون بـ diff().affectedKeys().hasOnly(...)
+    // مكتوبًا صراحة في كل قاعدة تحديث حتى يرتبط resource بنطاقه.
+
+    function validAccountType(value) {
+      return value in ['customer', 'provider', 'courier'];
+    }
+
+    function validProviderType(value) {
+      return value in ['restaurant', 'grocery', 'pharmacy',
+                       'school_transport', 'other'];
+    }
+
+    // إحداثي صالح إن وُجد الحقل.
+    function validLat(data) {
+      return !('lat' in data)
+        || (data.lat is number && data.lat >= -90 && data.lat <= 90);
+    }
+
+    function validLng(data) {
+      return !('lng' in data)
+        || (data.lng is number && data.lng >= -180 && data.lng <= 180);
+    }
+
+    // مستندات الأعضاء: يديرها الأدمن، والعضو يقرأ مستنده فقط.
+    // يحدّث بياناته وaccountType دون مساس بـ status/role/email.
+    match /users/{userId} {
+      allow get: if signedIn()
+        && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.status == 'active'
+        && request.resource.data.role == 'member'
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.keys().hasOnly(
+          ['email', 'name', 'phone', 'district', 'status', 'role',
+           'accountType', 'createdAt', 'lastLoginAt'])
+        && (!('accountType' in request.resource.data)
+            || validAccountType(request.resource.data.accountType));
+      allow update: if isAdmin()
+        || (signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'district',
+                          'accountType', 'lastLoginAt'])
+          && (!('accountType' in request.resource.data)
+              || validAccountType(request.resource.data.accountType)));
+      allow delete: if isAdmin();
+    }
+
+    // مقدمو الخدمة: يقرأهم كل مسجل، ويدير كل مقدم مستنده وحده.
+    match /providers/{providerId} {
+      allow get, list: if signedIn();
+      allow create: if signedIn()
+        && memberActive()
+        && request.auth.uid == providerId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'name', 'type', 'description', 'district',
+           'address', 'phone', 'deliveryFee', 'minOrder', 'open',
+           'lat', 'lng', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(
+          ['ownerId', 'name', 'type', 'open', 'createdAt', 'updatedAt'])
+        && validProviderType(request.resource.data.type)
+        && request.resource.data.open is bool
+        && (!('deliveryFee' in request.resource.data)
+            || (request.resource.data.deliveryFee is number
+                && request.resource.data.deliveryFee >= 0))
+        && (!('minOrder' in request.resource.data)
+            || (request.resource.data.minOrder is number
+                && request.resource.data.minOrder >= 0))
+        && validLat(request.resource.data)
+        && validLng(request.resource.data);
+      allow update: if signedIn()
+        && memberActive()
+        && request.auth.uid == providerId
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'name', 'type', 'description', 'district',
+           'address', 'phone', 'deliveryFee', 'minOrder', 'open',
+           'lat', 'lng', 'createdAt', 'updatedAt'])
+        && validProviderType(request.resource.data.get('type', 'other'))
+        && (!('open' in request.resource.data)
+            || request.resource.data.open is bool)
+        && (!('deliveryFee' in request.resource.data)
+            || (request.resource.data.deliveryFee is number
+                && request.resource.data.deliveryFee >= 0))
+        && (!('minOrder' in request.resource.data)
+            || (request.resource.data.minOrder is number
+                && request.resource.data.minOrder >= 0))
+        && validLat(request.resource.data)
+        && validLng(request.resource.data);
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // أصناف المقدمين: يقرأها كل مسجل، ويديرها مقدمها وحده.
+    match /products/{productId} {
+      allow get, list: if signedIn();
+      allow create: if signedIn()
+        && memberActive()
+        && request.resource.data.providerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+          ['providerId', 'providerName', 'providerType', 'category',
+           'name', 'description', 'price', 'available',
+           'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(
+          ['providerId', 'name', 'price', 'available',
+           'createdAt', 'updatedAt'])
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.available is bool
+        && (!('providerType' in request.resource.data)
+            || validProviderType(request.resource.data.providerType));
+      allow update: if signedIn()
+        && memberActive()
+        && resource.data.providerId == request.auth.uid
+        && request.resource.data.providerId == resource.data.providerId
+        && request.resource.data.keys().hasOnly(
+          ['providerId', 'providerName', 'providerType', 'category',
+           'name', 'description', 'price', 'available',
+           'createdAt', 'updatedAt'])
+        && (!('price' in request.resource.data)
+            || (request.resource.data.price is number
+                && request.resource.data.price >= 0))
+        && (!('available' in request.resource.data)
+            || request.resource.data.available is bool)
+        && (!('providerType' in request.resource.data)
+            || validProviderType(request.resource.data.providerType));
+      allow delete: if signedIn()
+        && memberActive()
+        && resource.data.providerId == request.auth.uid;
+    }
+
+    // المندوبون: مستند المندوب يقرأه كل مسجل (بياناته في الطلب
+    // هي ما يراه العميل)، والقائمة للأدمن فقط، ويديره صاحبه.
+    match /couriers/{courierId} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow create: if signedIn()
+        && memberActive()
+        && request.auth.uid == courierId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'name', 'phone', 'vehicle', 'available',
+           'lat', 'lng', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(
+          ['ownerId', 'name', 'phone', 'available',
+           'createdAt', 'updatedAt'])
+        && request.resource.data.available is bool
+        && validLat(request.resource.data)
+        && validLng(request.resource.data);
+      allow update: if signedIn()
+        && memberActive()
+        && request.auth.uid == courierId
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'name', 'phone', 'vehicle', 'available',
+           'lat', 'lng', 'createdAt', 'updatedAt'])
+        && (!('available' in request.resource.data)
+            || request.resource.data.available is bool)
+        && validLat(request.resource.data)
+        && validLng(request.resource.data);
+      allow delete: if isAdmin()
+        || (signedIn() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // الطلبات الموحدة بين العميل والمقدم والمندوب.
+    match /orders/{orderId} {
+
+      // انتقالات المقدم: قبول ثم تحضير ثم جاهز، أو إلغاء قبل الجاهزية.
+      function providerTransition(oldStatus, newStatus) {
+        return (oldStatus == 'pending'
+                  && newStatus in ['accepted', 'cancelled'])
+          || (oldStatus == 'accepted'
+                  && newStatus in ['preparing', 'cancelled'])
+          || (oldStatus == 'preparing'
+                  && newStatus in ['ready', 'cancelled']);
+      }
+
+      // انتقالات المندوب بعد الإسناد، مع بقاء الحالة عند تحديث الموقع فقط.
+      function courierTransition(oldStatus, newStatus) {
+        return (oldStatus == newStatus
+                  && oldStatus in ['ready', 'picked_up', 'on_the_way'])
+          || (oldStatus == 'ready'
+                  && newStatus in ['picked_up', 'on_the_way'])
+          || (oldStatus == 'picked_up'
+                  && newStatus in ['on_the_way', 'delivered'])
+          || (oldStatus == 'on_the_way' && newStatus == 'delivered');
+      }
+
+      allow create: if signedIn()
+        && memberActive()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.get('status', 'pending')
+             in ['pending', 'REVIEW']
+        && request.resource.data.get('courierId', '') == ''
+        && request.resource.data.keys().hasOnly(
+          ['ownerId', 'customerName', 'customerPhone',
+           'customerDistrict', 'customerAddress', 'customerLat',
+           'customerLng', 'providerId', 'providerName', 'providerType',
+           'providerDistrict', 'providerAddress', 'providerPhone',
+           'providerLat', 'providerLng', 'itemsText', 'subtotal',
+           'deliveryFee', 'total', 'status', 'createdAt', 'updatedAt',
+           'acceptedAt', 'preparingAt', 'readyAt', 'pickedUpAt',
+           'onTheWayAt', 'deliveredAt', 'cancelledAt', 'cancelReason',
+           'courierId', 'courierName', 'courierPhone', 'courierLat',
+           'courierLng', 'courierUpdatedAt', 'courierArrivedAt',
+           // حقول توافق طلبات v1.1.0 والتجريبية
+           'localId', 'type', 'title', 'lines', 'address', 'phone',
+           'notes']);
+
+      // القراءة: العميل لطلباته، المقدم لطلباته، المندوب لطلباته
+      // وللجاهزة غير المسندة، والأدمن للكل. الشروط قابلة للإثبات
+      // من استعلامات المساواة على ownerId/providerId/courierId/status.
+      allow get, list: if signedIn()
+        && (resource.data.get('ownerId', '') == request.auth.uid
+          || resource.data.get('providerId', '') == request.auth.uid
+          || resource.data.get('courierId', '') == request.auth.uid
+          || (isCourier()
+              && resource.data.get('status', '') == 'ready'
+              && resource.data.get('courierId', '') == '')
+          || isAdmin());
+
+      allow update: if isAdmin()
+        // العميل يلغي طلبه في pending فقط (REVIEW القديمة مثلها)،
+        // بحقول الإلغاء وحدها دون مساس ببقية الحقول.
+        || (signedIn()
+          && resource.data.get('ownerId', '') == request.auth.uid
+          && resource.data.get('status', '') in ['pending', 'REVIEW']
+          && request.resource.data.get('status', '') == 'cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt',
+                          'cancelReason', 'updatedAt']))
+        // المقدم يحدّث حالة طلبه وطوابع مراحله وسبب الإلغاء فقط،
+        // دون تغيير العميل أو الأصناف أو الأسعار أو الإسناد.
+        || (signedIn()
+          && memberActive()
+          && resource.data.get('providerId', '') == request.auth.uid
+          && providerTransition(resource.data.get('status', ''),
+                                request.resource.data.get('status', ''))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'preparingAt',
+                          'readyAt', 'cancelledAt', 'cancelReason',
+                          'updatedAt']))
+        // المندوب يقبل طلبًا جاهزًا غير مسند بكتابة بياناته وموقعه فقط.
+        || (signedIn()
+          && memberActive()
+          && isCourier()
+          && resource.data.get('status', '') == 'ready'
+          && resource.data.get('courierId', '') == ''
+          && request.resource.data.get('courierId', '') == request.auth.uid
+          && request.resource.data.get('status', '') == 'ready'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierId', 'courierName', 'courierPhone',
+                          'courierLat', 'courierLng',
+                          'courierUpdatedAt', 'updatedAt']))
+        // المندوب المسند إليه يحدّث مراحل التوصيل وموقعه الحي فقط.
+        || (signedIn()
+          && memberActive()
+          && resource.data.get('courierId', '') == request.auth.uid
+          && courierTransition(resource.data.get('status', ''),
+                               request.resource.data.get('status', ''))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'pickedUpAt', 'onTheWayAt',
+                          'deliveredAt', 'courierLat', 'courierLng',
+                          'courierUpdatedAt', 'courierArrivedAt',
+                          'updatedAt']));
+
+      // الحذف للأدمن فقط؛ العميل يلغي ولا يحذف.
+      allow delete: if isAdmin();
+    }
+
+    // حجوزات ترحيل المدارس (كما هي)
+    match /school_bookings/{bookingId} {
+      allow create: if signedIn()
+        && memberActive()
+        && request.resource.data.ownerId == request.auth.uid;
+      allow read, delete: if signedIn()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow update: if isAdmin()
+        || (signedIn()
+          && resource.data.ownerId == request.auth.uid
+          && request.resource.data.ownerId == resource.data.ownerId);
+    }
+
+    // كل ما عدا ذلك مغلق تمامًا
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

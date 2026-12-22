@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- قبة تقديم ذهبية لمقدم الخدمة مع بريق وورقة خضراء -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- cloche knob -->
+    <path
+        android:fillColor="#FFF3D6"
+        android:pathData="M54,24 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- leaf -->
+    <path
+        android:fillColor="#3FA46A"
+        android:pathData="M58,22 C62,13 71,10 78,12 C77,20 69,25 61,25 Z" />
+    <!-- cloche dome -->
+    <path
+        android:fillColor="#E8B84B"
+        android:pathData="M24,66 C24,46 37,33 54,33 C71,33 84,46 84,66 Z" />
+    <!-- dome shine -->
+    <path
+        android:strokeColor="#FFF3D6"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M36,58 C38,47 44,40 52,38" />
+    <!-- tray -->
+    <path
+        android:fillColor="#C9932B"
+        android:pathData="M18,70 L90,70 C92.5,70 94,71.8 93.4,74 L92.6,77 L15.4,77 L14.6,74 C14,71.8 15.5,70 18,70 Z" />
+    <!-- tray base -->
+    <path
+        android:fillColor="#E8B84B"
+        android:pathData="M42,82 L66,82 L63,88 L45,88 Z" />
+    <!-- sparkle -->
+    <path
+        android:fillColor="#FFF3D6"
+        android:pathData="M86,26 L88,32 L94,34 L88,36 L86,42 L84,36 L78,34 L84,32 Z" />
+</vector>
