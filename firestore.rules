@@ -23,8 +23,20 @@ rules_version = '2';
 //   pickedUpAt,onTheWayAt,deliveredAt,cancelledAt,cancelReason,
 //   courierId,courierName,courierPhone,courierLat,courierLng,
 //   courierUpdatedAt,courierArrivedAt,pickupPhoto,pickupPhotoAt,
-//   deliveryPhoto,deliveryPhotoAt (الصورتان Base64 JPEG يكتبها
-//   المندوب المسند وحده). الحالات الموحدة: pending,
+//   deliveryPhoto,deliveryPhotoAt (الصورتان Base64 JPEG يكتبهما
+//   المندوب المسند وحده إثباتًا للاستلام والتسليم، ووقتاهما millis)،
+//   وحقول بروتوكول كل خدمة الاختيارية داخل الطلب نفسه:
+//   serviceType(restaurant/grocery/pharmacy/school_transport/other),
+//   protocolStage,agreementType(daily/weekly/monthly),agreementPrice,
+//   agreementStart,agreementEnd(millis),pickupTime,returnTime,
+//   studentName,schoolName,prescriptionPhoto(Base64 مضغوطة ≤300KB),
+//   confirmedPrice,substituteNote,availabilityNote,driverName.
+//   مراحل protocolStage: requested,agreement_offered,
+//   agreement_active,trip_ready,trip_picked_up,trip_delivered,
+//   returning,completed,cancelled,availability_check,
+//   price_confirmed,substitution_offered,substitution_approved,
+//   preparing,ready,picked_up,on_the_way,delivered.
+//   الحالات الموحدة: pending,
 //   accepted,preparing,ready,picked_up,on_the_way,delivered,
 //   cancelled (والقديمة REVIEW وغيرها مقروءة؛ إلغاؤها من العميل
 //   في مرحلة الانتظار مسموح كما في pending).
@@ -35,7 +47,14 @@ rules_version = '2';
 // القراءة قابلة للإثبات من استعلامات المساواة المستعملة فعلًا:
 // ownerId==uid للعميل، providerId==uid للمقدم، courierId==uid
 // للمندوب، وstatus=='ready' مع courierId=='' لطلبات التوصيل
-// الجاهزة غير المسندة، والأدمن بلا شرط.
+// الجاهزة غير المسندة، وserviceType=='school_transport' مع
+// protocolStage=='trip_ready' وcourierId=='' لرحلات مدارس
+// اليوم غير المسندة، والأدمن بلا شرط.
+// المقدم لا يكتب حقول العميل (serviceType,studentName,
+// schoolName,prescriptionPhoto) أبدًا، وحقول الاتفاق لا تُكتب
+// إلا في عرض اتفاق الترحيل، وحقول التأكيد والبديل إلا في
+// انتقالات الصيدلية والبقالة، والمندوب لا يكتب مراحل
+// المقدم/العميل (اتفاق/توفر/سعر/بديل) إطلاقًا.
 // حذف الطلبات للأدمن فقط؛ العميل يلغي ولا يحذف.
 // انسخ هذا الملف إلى Firebase Console ← Firestore Database ← Rules ← Publish.
 
@@ -86,6 +105,65 @@ service cloud.firestore {
                        'school_transport', 'other'];
     }
 
+    // قسم الطلب ومرحلة بروتوكوله ونوع اتفاق الترحيل.
+    function validServiceType(value) {
+      return value in ['restaurant', 'grocery', 'pharmacy',
+                       'school_transport', 'other'];
+    }
+
+    function validProtocolStage(value) {
+      return value in ['requested', 'agreement_offered',
+                       'agreement_active', 'trip_ready',
+                       'trip_picked_up', 'trip_delivered',
+                       'returning', 'completed', 'cancelled',
+                       'availability_check', 'price_confirmed',
+                       'substitution_offered',
+                       'substitution_approved', 'preparing',
+                       'ready', 'picked_up', 'on_the_way',
+                       'delivered'];
+    }
+
+    function validAgreementType(value) {
+      return value in ['', 'daily', 'weekly', 'monthly'];
+    }
+
+    // حقل رقمي غير سالب إن وُجد، ونصي إن وُجد.
+    function nonNegNumber(data, field) {
+      return !(field in data)
+        || (data[field] is number && data[field] >= 0);
+    }
+
+    function stringField(data, field) {
+      return !(field in data) || data[field] is string;
+    }
+
+    // حقول بروتوكول اختيارية صالحة إن وُجدت (موحدة للأطراف
+    // الثلاثة): قيم موحدة، وأسعار وأزمنة اتفاق أعداد غير
+    // سالبة، وبقية الحقول نصية. حجم الروشتة وقيود الإنشاء
+    // الأشد في قاعدة إنشاء الطلب نفسها.
+    function validProtocolFields(data) {
+      return (!('serviceType' in data)
+            || data.serviceType == ''
+            || validServiceType(data.serviceType))
+        && (!('protocolStage' in data)
+            || data.protocolStage == ''
+            || validProtocolStage(data.protocolStage))
+        && (!('agreementType' in data)
+            || validAgreementType(data.agreementType))
+        && nonNegNumber(data, 'agreementPrice')
+        && nonNegNumber(data, 'confirmedPrice')
+        && nonNegNumber(data, 'agreementStart')
+        && nonNegNumber(data, 'agreementEnd')
+        && stringField(data, 'pickupTime')
+        && stringField(data, 'returnTime')
+        && stringField(data, 'studentName')
+        && stringField(data, 'schoolName')
+        && stringField(data, 'prescriptionPhoto')
+        && stringField(data, 'substituteNote')
+        && stringField(data, 'availabilityNote')
+        && stringField(data, 'driverName');
+    }
+
     // إحداثي صالح إن وُجد الحقل.
     function validLat(data) {
       return !('lat' in data)
@@ -126,9 +204,10 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // مقدمو الخدمة: يقرأهم كل مسجل، ويدير كل مقدم مستنده وحده.
+    // مقدمو الخدمة: كتالوج عام للقراءة حتى يتصفح العميل قبل
+    // تسجيل الدخول، ويدير كل مقدم مستنده وحده.
     match /providers/{providerId} {
-      allow get, list: if signedIn();
+      allow get, list: if true;
       allow create: if signedIn()
         && memberActive()
         && request.auth.uid == providerId
@@ -173,9 +252,9 @@ service cloud.firestore {
         || (signedIn() && resource.data.ownerId == request.auth.uid);
     }
 
-    // أصناف المقدمين: يقرأها كل مسجل، ويديرها مقدمها وحده.
+    // أصناف المقدمين: كتالوج عام للقراءة، ويديرها مقدمها وحده.
     match /products/{productId} {
-      allow get, list: if signedIn();
+      allow get, list: if true;
       allow create: if signedIn()
         && memberActive()
         && request.resource.data.providerId == request.auth.uid
@@ -248,16 +327,6 @@ service cloud.firestore {
     // الطلبات الموحدة بين العميل والمقدم والمندوب.
     match /orders/{orderId} {
 
-      // انتقالات المقدم: قبول ثم تحضير ثم جاهز، أو إلغاء قبل الجاهزية.
-      function providerTransition(oldStatus, newStatus) {
-        return (oldStatus == 'pending'
-                  && newStatus in ['accepted', 'cancelled'])
-          || (oldStatus == 'accepted'
-                  && newStatus in ['preparing', 'cancelled'])
-          || (oldStatus == 'preparing'
-                  && newStatus in ['ready', 'cancelled']);
-      }
-
       // انتقالات المندوب بعد الإسناد، مع بقاء الحالة عند تحديث الموقع فقط.
       function courierTransition(oldStatus, newStatus) {
         return (oldStatus == newStatus
@@ -267,6 +336,209 @@ service cloud.firestore {
           || (oldStatus == 'picked_up'
                   && newStatus in ['on_the_way', 'delivered'])
           || (oldStatus == 'on_the_way' && newStatus == 'delivered');
+      }
+
+      // نوع خدمة الطلب: serviceType إن وُجدت وإلا providerType.
+      function orderServiceType(data) {
+        return data.get('serviceType', '') != ''
+          ? data.get('serviceType', '')
+          : data.get('providerType', 'other');
+      }
+
+      // عرض اتفاق الترحيل: من requested وpending إلى
+      // agreement_offered وaccepted وحده.
+      function schoolOfferTransition(oldData, newData) {
+        return orderServiceType(oldData) == 'school_transport'
+          && oldData.get('status', '') == 'pending'
+          && oldData.get('protocolStage', '') in ['requested', '']
+          && newData.get('status', '') == 'accepted'
+          && newData.get('protocolStage', '') == 'agreement_offered';
+      }
+
+      // انتقالات بروتوكول المقدم بحسب نوع الخدمة، فوق انتقالات
+      // الحالة العامة: كل خدمة بمراحلها فقط، ولا قفز فوق تأكيد
+      // العميل (لا تحضير صيدلية/بقالة قبل price_confirmed أو
+      // substitution_approved إلا بتأكيد توفر بقالة كامل، ولا
+      // رحلة ترحيل قبل agreement_active).
+      function providerProtocolTransition(oldData, newData) {
+        return
+          // إلغاء/رفض: للترحيل قبل الاتفاق فقط، ولغيره قبل الجاهزية.
+          (newData.get('status', '') == 'cancelled'
+            && newData.get('protocolStage', '') in ['cancelled', '']
+            && ((orderServiceType(oldData) == 'school_transport'
+                  && oldData.get('status', '') == 'pending'
+                  && oldData.get('protocolStage', '')
+                       in ['requested', ''])
+                || (orderServiceType(oldData) != 'school_transport'
+                  && oldData.get('status', '')
+                       in ['pending', 'accepted', 'preparing'])))
+          // مطعم وأخرى: قبول ثم تحضير ثم جاهز بمراحلها.
+          || (orderServiceType(oldData) in ['restaurant', 'other']
+            && ((oldData.get('status', '') == 'pending'
+                  && newData.get('status', '') == 'accepted'
+                  && newData.get('protocolStage', '')
+                       in ['requested', ''])
+                || (oldData.get('status', '') == 'accepted'
+                  && newData.get('status', '') == 'preparing'
+                  && newData.get('protocolStage', '')
+                       in ['preparing', ''])
+                || (oldData.get('status', '') == 'preparing'
+                  && newData.get('status', '') == 'ready'
+                  && newData.get('protocolStage', '')
+                       in ['ready', ''])))
+          // ترحيل: عرض اتفاق، ثم رحلة اليوم جاهزة بعد تفعيله.
+          || schoolOfferTransition(oldData, newData)
+          || (orderServiceType(oldData) == 'school_transport'
+            && oldData.get('protocolStage', '') == 'agreement_active'
+            && oldData.get('status', '') in ['pending', 'accepted']
+            && newData.get('status', '') == 'ready'
+            && newData.get('protocolStage', '') == 'trip_ready')
+          // صيدلية: تأكيد توفر وسعر وبديل بلا تغيير حالة (ببديل
+          // substitution_offered وبلا بديل availability_check مع
+          // confirmedPrice بانتظار تأكيد العميل)، ثم تحضير بعد
+          // تأكيده، ثم جاهز.
+          || (orderServiceType(oldData) == 'pharmacy'
+            && ((oldData.get('protocolStage', '')
+                   in ['availability_check', 'requested',
+                       'substitution_offered', '']
+                  && oldData.get('status', '')
+                       in ['pending', 'accepted']
+                  && newData.get('status', '')
+                       == oldData.get('status', '')
+                  && newData.get('protocolStage', '')
+                       in ['availability_check',
+                           'substitution_offered'])
+                || ((oldData.get('protocolStage', '')
+                      in ['price_confirmed', 'substitution_approved']
+                    || (oldData.get('protocolStage', '') == ''
+                        && oldData.get('status', '') == 'accepted'))
+                  && oldData.get('status', '')
+                       in ['pending', 'accepted']
+                  && newData.get('status', '') == 'preparing'
+                  && newData.get('protocolStage', '')
+                       in ['preparing', ''])
+                || (oldData.get('status', '') == 'preparing'
+                  && newData.get('status', '') == 'ready'
+                  && newData.get('protocolStage', '')
+                       in ['ready', ''])))
+          // بقالة: تأكيد توفر الكل وبدء التحضير، أو عرض استبدال
+          // بلا تغيير حالة بانتظار موافقة العميل، ثم تحضير بعد
+          // موافقته، ثم جاهز.
+          || (orderServiceType(oldData) == 'grocery'
+            && ((oldData.get('protocolStage', '')
+                   in ['availability_check', 'requested', '']
+                  && oldData.get('status', '')
+                       in ['pending', 'accepted']
+                  && newData.get('status', '') == 'preparing'
+                  && newData.get('protocolStage', '')
+                       in ['preparing', ''])
+                || (oldData.get('protocolStage', '')
+                      in ['availability_check', 'requested',
+                          'substitution_offered', '']
+                    && oldData.get('status', '')
+                         in ['pending', 'accepted']
+                    && newData.get('status', '')
+                         == oldData.get('status', '')
+                    && newData.get('protocolStage', '')
+                         == 'substitution_offered')
+                || (oldData.get('protocolStage', '')
+                      in ['substitution_approved', 'price_confirmed']
+                    && oldData.get('status', '')
+                         in ['pending', 'accepted']
+                    && newData.get('status', '') == 'preparing'
+                    && newData.get('protocolStage', '')
+                         in ['preparing', ''])
+                || (oldData.get('status', '') == 'preparing'
+                  && newData.get('status', '') == 'ready'
+                  && newData.get('protocolStage', '')
+                       in ['ready', ''])));
+      }
+
+      // حقول البروتوكول لا تُكتب إلا في انتقالها: حقول الاتفاق
+      // والسائق ووقتا الرحلة في عرض اتفاق الترحيل وحده، وحقول
+      // التأكيد والبديل والتوفر في انتقالات الصيدلية والبقالة
+      // وحدها. حقول العميل ليست في قائمة المقدم أصلًا.
+      function providerProtocolFieldsAllowed(oldData, newData) {
+        return (!newData.diff(oldData).affectedKeys().hasAny(
+                  ['agreementType', 'agreementPrice',
+                   'agreementStart', 'agreementEnd', 'pickupTime',
+                   'returnTime', 'driverName'])
+                || schoolOfferTransition(oldData, newData))
+          && (!newData.diff(oldData).affectedKeys().hasAny(
+                  ['confirmedPrice', 'substituteNote',
+                   'availabilityNote'])
+              || (orderServiceType(oldData)
+                    in ['pharmacy', 'grocery']
+                  && newData.get('protocolStage', '')
+                       in ['availability_check',
+                           'substitution_offered', 'preparing']));
+      }
+
+      // انتقال مرحلة بروتوكول يكتبها المندوب/السائق وحده:
+      // رحلة مدرسة trip_ready ثم استلام الطالب ثم وصوله
+      // للمدرسة ثم العودة ثم الاكتمال (أو اكتمال بلا عودة)،
+      // وطلب عادي ready ثم picked_up ثم on_the_way ثم
+      // delivered. بقاء المرحلة كما هي مسموح دائمًا (تحديث
+      // موقع أو قبول)، ومرحلة فارغة قديمة تُثبَّت عند أول
+      // إجراء. لا يكتب المندوب مراحل المقدم/العميل
+      // (اتفاق/توفر/سعر/بديل) إطلاقًا.
+      function courierProtocolTransition(oldStage, newStage, serviceType) {
+        return oldStage == newStage
+          || (serviceType == 'school_transport'
+              && ((oldStage == ''
+                    && newStage in ['trip_ready', 'trip_picked_up'])
+                || (oldStage == 'agreement_active'
+                    && newStage == 'trip_ready')
+                || (oldStage == 'trip_ready'
+                    && newStage == 'trip_picked_up')
+                || (oldStage == 'trip_picked_up'
+                    && newStage in ['trip_delivered', 'completed'])
+                || (oldStage == 'trip_delivered'
+                    && newStage in ['returning', 'completed'])
+                || (oldStage == 'returning'
+                    && newStage == 'completed')))
+          || (serviceType != 'school_transport'
+              && ((oldStage in ['', 'requested', 'availability_check',
+                    'price_confirmed', 'substitution_offered',
+                    'substitution_approved', 'preparing']
+                    && newStage in ['ready', 'picked_up'])
+                || (oldStage == 'ready' && newStage == 'picked_up')
+                || (oldStage == 'picked_up'
+                    && newStage in ['on_the_way', 'delivered'])
+                || (oldStage == 'on_the_way'
+                    && newStage == 'delivered')));
+      }
+
+      // انتقال المندوب المسند إليه كاملًا: حالة ومرحلة معًا.
+      // رحلة مدرسة قد تكون status عند قبولها accepted لا
+      // ready، فاستلام طالبها accepted/ready إلى picked_up،
+      // ووصوله للمدرسة إلى on_the_way، والعودة بقاء
+      // on_the_way، وإتمامها إلى delivered.
+      function courierUpdateTransition(oldData, newData) {
+        return courierProtocolTransition(
+              oldData.get('protocolStage', ''),
+              newData.get('protocolStage', ''),
+              oldData.get('serviceType', ''))
+          && (courierTransition(oldData.get('status', ''),
+                                newData.get('status', ''))
+            || (oldData.get('serviceType', '') == 'school_transport'
+                && ((oldData.get('status', '')
+                      in ['accepted', 'ready']
+                      && newData.get('status', '') == 'picked_up')
+                  || (oldData.get('status', '') == 'accepted'
+                      && newData.get('status', '') == 'accepted'))));
+      }
+
+      // صور الإثبات إلزامية في مراحلها: استلام الطلب/الطالب
+      // بصورة استلام، وتسليمه/وصول الطالب للمدرسة/إتمام
+      // الرحلة بصورة تسليم، في المستند نفسه بعد التحديث.
+      function courierProofOk(newData) {
+        return (!(newData.get('protocolStage', '')
+                  in ['picked_up', 'trip_picked_up'])
+                  || newData.get('pickupPhoto', '') != '')
+          && (!(newData.get('protocolStage', '')
+                  in ['delivered', 'trip_delivered', 'completed'])
+                  || newData.get('deliveryPhoto', '') != '');
       }
 
       allow create: if signedIn()
@@ -288,9 +560,59 @@ service cloud.firestore {
            'courierLng', 'courierUpdatedAt', 'courierArrivedAt',
            'pickupPhoto', 'pickupPhotoAt',
            'deliveryPhoto', 'deliveryPhotoAt',
+           // حقول بروتوكول كل خدمة الاختيارية
+           'serviceType', 'protocolStage', 'agreementType',
+           'agreementPrice', 'agreementStart', 'agreementEnd',
+           'pickupTime', 'returnTime', 'studentName',
+           'schoolName', 'prescriptionPhoto', 'confirmedPrice',
+           'substituteNote', 'availabilityNote', 'driverName',
            // حقول توافق طلبات v1.1.0 والتجريبية
            'localId', 'type', 'title', 'lines', 'address', 'phone',
-           'notes']);
+           'notes'])
+        // قيم البروتوكول عند الإنشاء مقيدة: قسم معروف، ومرحلة
+        // بداية فقط (requested، وللصيدلية availability_check)،
+        // واتفاق ترحيل فقط، وروشتة صيدلية فقط ≤300KB Base64
+        // (409600 حرفًا)، وأسعار/أزمنة غير سالبة، ونصوص نصية.
+        && (!('serviceType' in request.resource.data)
+            || validServiceType(request.resource.data.serviceType))
+        && (!('protocolStage' in request.resource.data)
+            || request.resource.data.protocolStage
+                 in ['requested', 'availability_check'])
+        && (request.resource.data.get('serviceType', '') != 'pharmacy'
+            || !('protocolStage' in request.resource.data)
+            || request.resource.data.protocolStage == 'availability_check')
+        && (request.resource.data.get('serviceType', '') == 'pharmacy'
+            || request.resource.data.get('protocolStage', 'requested')
+                 == 'requested')
+        && (!('agreementType' in request.resource.data)
+            || validAgreementType(request.resource.data.agreementType))
+        && (request.resource.data.get('agreementType', '') == ''
+            || request.resource.data.get('serviceType', '')
+                 == 'school_transport')
+        && nonNegNumber(request.resource.data, 'agreementPrice')
+        && nonNegNumber(request.resource.data, 'agreementStart')
+        && nonNegNumber(request.resource.data, 'agreementEnd')
+        && nonNegNumber(request.resource.data, 'confirmedPrice')
+        && stringField(request.resource.data, 'pickupTime')
+        && stringField(request.resource.data, 'returnTime')
+        && stringField(request.resource.data, 'studentName')
+        && stringField(request.resource.data, 'schoolName')
+        && stringField(request.resource.data, 'substituteNote')
+        && stringField(request.resource.data, 'availabilityNote')
+        && stringField(request.resource.data, 'driverName')
+        && (!('prescriptionPhoto' in request.resource.data)
+            || (request.resource.data.prescriptionPhoto is string
+                && request.resource.data.prescriptionPhoto.size() <= 409600
+                && (request.resource.data.prescriptionPhoto == ''
+                    || request.resource.data.get('serviceType', '')
+                         == 'pharmacy'))
+        // العميل يبدأ البروتوكول فقط: لا سعر اتفاق ولا سعر
+        // مؤكد ولا بديل ولا ملاحظة توفر ولا سائق عند الإنشاء.
+        && request.resource.data.get('agreementPrice', 0) == 0
+        && request.resource.data.get('confirmedPrice', 0) == 0
+        && request.resource.data.get('substituteNote', '') == ''
+        && request.resource.data.get('availabilityNote', '') == ''
+        && request.resource.data.get('driverName', '') == '';
 
       // القراءة: العميل لطلباته، المقدم لطلباته، المندوب لطلباته
       // وللجاهزة غير المسندة، والأدمن للكل. الشروط قابلة للإثبات
@@ -302,46 +624,153 @@ service cloud.firestore {
           || (isCourier()
               && resource.data.get('status', '') == 'ready'
               && resource.data.get('courierId', '') == '')
+          || (isCourier()
+              && resource.data.get('serviceType', '')
+                   == 'school_transport'
+              && resource.data.get('protocolStage', '') == 'trip_ready'
+              && resource.data.get('courierId', '') == '')
           || isAdmin());
 
       allow update: if isAdmin()
-        // العميل يلغي طلبه في pending فقط (REVIEW القديمة مثلها)،
-        // بحقول الإلغاء وحدها دون مساس ببقية الحقول.
+        // العميل يلغي طلبه في pending فقط (REVIEW القديمة مثلها)
+        // وقبل أي عرض ينتظر قراره، بحقول الإلغاء وحدها؛ مرحلة
+        // البروتوكول تصير cancelled أو تبقى كما هي (نسخ أقدم).
         || (signedIn()
           && resource.data.get('ownerId', '') == request.auth.uid
           && resource.data.get('status', '') in ['pending', 'REVIEW']
+          && resource.data.get('protocolStage', '')
+               in ['', 'requested', 'availability_check']
           && request.resource.data.get('status', '') == 'cancelled'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt',
-                          'cancelReason', 'updatedAt']))
-        // المقدم يحدّث حالة طلبه وطوابع مراحله وسبب الإلغاء فقط،
-        // دون تغيير العميل أو الأصناف أو الأسعار أو الإسناد.
+          && (request.resource.data.get('protocolStage', '')
+                == resource.data.get('protocolStage', '')
+              || request.resource.data.get('protocolStage', '')
+                   == 'cancelled')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage',
+                          'cancelledAt', 'cancelReason', 'updatedAt']))
+        // العميل يؤكد عرض اتفاق ترحيل المدارس وحده: من
+        // agreement_offered إلى agreement_active مع تفعيل
+        // الطلب، دون مساس بالسعر أو الفترة أو السائق.
+        || (signedIn()
+          && resource.data.get('ownerId', '') == request.auth.uid
+          && resource.data.get('serviceType', '') == 'school_transport'
+          && resource.data.get('protocolStage', '') == 'agreement_offered'
+          && resource.data.get('status', '') in ['pending', 'accepted']
+          && request.resource.data.get('protocolStage', '')
+               == 'agreement_active'
+          && request.resource.data.get('status', '') == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage',
+                          'acceptedAt', 'updatedAt']))
+        // العميل يؤكد سعر/بديل الصيدلية وحده بعد تأكيد التوفر
+        // وسعر موجب: إلى price_confirmed مع تفعيل الطلب، دون
+        // مساس بالسعر المؤكد أو البديل أو الروشتة.
+        || (signedIn()
+          && resource.data.get('ownerId', '') == request.auth.uid
+          && resource.data.get('serviceType', '') == 'pharmacy'
+          && resource.data.get('protocolStage', '')
+               in ['availability_check', 'substitution_offered']
+          && resource.data.get('confirmedPrice', 0) > 0
+          && resource.data.get('status', '') in ['pending', 'accepted']
+          && request.resource.data.get('protocolStage', '')
+               == 'price_confirmed'
+          && request.resource.data.get('status', '') == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage',
+                          'acceptedAt', 'updatedAt']))
+        // العميل يوافق على استبدال صنف بقالة وحده: المرحلة فقط،
+        // دون مساس بالحالة أو الأصناف أو الأسعار.
+        || (signedIn()
+          && resource.data.get('ownerId', '') == request.auth.uid
+          && resource.data.get('serviceType', '') == 'grocery'
+          && resource.data.get('protocolStage', '')
+               == 'substitution_offered'
+          && request.resource.data.get('protocolStage', '')
+               == 'substitution_approved'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['protocolStage', 'updatedAt']))
+        // العميل يرفض عرضًا ينتظر قراره وحده (اتفاق ترحيل، أو
+        // سعر/بديل صيدلية، أو بديل بقالة) فيُلغى الطلب بسبب
+        // مكتوب، بحقول الإلغاء وحدها.
+        || (signedIn()
+          && resource.data.get('ownerId', '') == request.auth.uid
+          && ((resource.data.get('serviceType', '')
+                 == 'school_transport'
+               && resource.data.get('protocolStage', '')
+                    == 'agreement_offered')
+              || (resource.data.get('serviceType', '') == 'pharmacy'
+                  && (resource.data.get('protocolStage', '')
+                        == 'substitution_offered'
+                      || (resource.data.get('protocolStage', '')
+                            == 'availability_check'
+                          && resource.data.get('confirmedPrice', 0) > 0)))
+              || (resource.data.get('serviceType', '') == 'grocery'
+                  && resource.data.get('protocolStage', '')
+                       == 'substitution_offered'))
+          && request.resource.data.get('status', '') == 'cancelled'
+          && request.resource.data.get('protocolStage', '') == 'cancelled'
+          && request.resource.data.get('cancelReason', '') is string
+          && request.resource.data.get('cancelReason', '').size() > 0
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage',
+                          'cancelledAt', 'cancelReason', 'updatedAt']))
+        // المقدم يحدّث حالة طلبه ومرحلة بروتوكول خدمته وطوابعها
+        // وحقول انتقالها وسبب الإلغاء فقط، بانتقالات قسمه وحده،
+        // دون تغيير العميل أو الأصناف أو الأسعار أو الإسناد أو
+        // حقول العميل (serviceType والطالب والمدرسة والروشتة).
         || (signedIn()
           && memberActive()
           && resource.data.get('providerId', '') == request.auth.uid
-          && providerTransition(resource.data.get('status', ''),
-                                request.resource.data.get('status', ''))
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'preparingAt',
-                          'readyAt', 'cancelledAt', 'cancelReason',
-                          'updatedAt']))
-        // المندوب يقبل طلبًا جاهزًا غير مسند بكتابة بياناته وموقعه فقط.
+          && providerProtocolTransition(resource.data,
+                                        request.resource.data)
+          && providerProtocolFieldsAllowed(resource.data,
+                                           request.resource.data)
+          && validProtocolFields(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage', 'acceptedAt',
+                          'preparingAt', 'readyAt', 'cancelledAt',
+                          'cancelReason', 'updatedAt',
+                          'agreementType', 'agreementPrice',
+                          'agreementStart', 'agreementEnd',
+                          'pickupTime', 'returnTime',
+                          'confirmedPrice', 'substituteNote',
+                          'availabilityNote', 'driverName']))
+        // المندوب يقبل طلبًا جاهزًا غير مسند أو رحلة مدرسة
+        // trip_ready غير مسندة بكتابة بياناته واسمه سائقًا
+        // وموقعه فقط، والحالة باقية كما هي ومرحلة البروتوكول
+        // باقية (أو تُثبَّت trip_ready لرحلة قديمة بلا مرحلة).
         || (signedIn()
           && memberActive()
           && isCourier()
-          && resource.data.get('status', '') == 'ready'
+          && (resource.data.get('status', '') == 'ready'
+              || (resource.data.get('serviceType', '')
+                    == 'school_transport'
+                  && resource.data.get('protocolStage', '')
+                    == 'trip_ready'))
           && resource.data.get('courierId', '') == ''
           && request.resource.data.get('courierId', '') == request.auth.uid
-          && request.resource.data.get('status', '') == 'ready'
+          && request.resource.data.get('status', '')
+               == resource.data.get('status', '')
+          && courierProtocolTransition(
+               resource.data.get('protocolStage', ''),
+               request.resource.data.get('protocolStage', ''),
+               resource.data.get('serviceType', ''))
+          && request.resource.data.get('driverName', '')
+               in ['', request.resource.data.get('courierName', '')]
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['courierId', 'courierName', 'courierPhone',
+                          'driverName', 'protocolStage',
                           'courierLat', 'courierLng',
                           'courierUpdatedAt', 'updatedAt']))
-        // المندوب المسند إليه يحدّث مراحل التوصيل وموقعه الحي
-        // وصورتي إثبات الاستلام والتسليم ووقتيهما فقط.
+        // المندوب المسند إليه يحدّث مراحل التوصيل ومرحلة
+        // بروتوكول قسمه واسمه سائقًا وموقعه الحي وصورتي إثبات
+        // الاستلام والتسليم وطابعيهما فقط، بانتقالات مقيدة
+        // وبصور إثبات إلزامية في مراحلها، دون مساس ببيانات
+        // الاتفاق أو الطالب أو السعر أو البديل أو الوصفة.
         || (signedIn()
           && memberActive()
           && resource.data.get('courierId', '') == request.auth.uid
-          && courierTransition(resource.data.get('status', ''),
-                               request.resource.data.get('status', ''))
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'pickedUpAt', 'onTheWayAt',
+          && courierUpdateTransition(resource.data,
+                                     request.resource.data)
+          && courierProofOk(request.resource.data)
+          && validProtocolFields(request.resource.data)
+          && request.resource.data.get('driverName', '')
+               in ['', resource.data.get('courierName', '')]
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'protocolStage', 'driverName',
+                          'pickedUpAt', 'onTheWayAt',
                           'deliveredAt', 'courierLat', 'courierLng',
                           'courierUpdatedAt', 'courierArrivedAt',
                           'pickupPhoto', 'pickupPhotoAt',

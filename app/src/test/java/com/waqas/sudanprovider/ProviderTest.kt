@@ -103,22 +103,34 @@ class ProviderTest {
     fun orderPatchWritesOnlyStatusAndStageFields() {
         val now = 1_700_000_300_000L
         val accepted = FirestoreJson.providerOrderPatch(OrderStatus.ACCEPTED, now)
-        assertEquals(setOf("status", "updatedAt", "acceptedAt"), accepted.keys)
+        assertEquals(
+            setOf("status", "updatedAt", "acceptedAt", "protocolStage"),
+            accepted.keys
+        )
         assertEquals("accepted", accepted["status"])
+        assertEquals("requested", accepted["protocolStage"])
         assertEquals(now, accepted["acceptedAt"])
 
         val ready = FirestoreJson.providerOrderPatch(OrderStatus.READY, now)
-        assertEquals(setOf("status", "updatedAt", "readyAt"), ready.keys)
+        assertEquals(
+            setOf("status", "updatedAt", "readyAt", "protocolStage"),
+            ready.keys
+        )
         assertEquals("ready", ready["status"])
+        assertEquals("ready", ready["protocolStage"])
 
         val cancelled = FirestoreJson.providerOrderPatch(
             OrderStatus.CANCELLED, now, "ألغاه مقدم الخدمة"
         )
         assertEquals(
-            setOf("status", "updatedAt", "cancelledAt", "cancelReason"),
+            setOf(
+                "status", "updatedAt", "cancelledAt", "cancelReason",
+                "protocolStage"
+            ),
             cancelled.keys
         )
         assertEquals("cancelled", cancelled["status"])
+        assertEquals("cancelled", cancelled["protocolStage"])
         assertEquals("ألغاه مقدم الخدمة", cancelled["cancelReason"])
     }
 }
