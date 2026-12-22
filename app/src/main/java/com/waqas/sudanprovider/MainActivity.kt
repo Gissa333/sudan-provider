@@ -3,8 +3,17 @@ package com.waqas.sudanprovider
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -12,9 +21,11 @@ import android.graphics.Typeface
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
@@ -35,7 +46,11 @@ import com.waqas.sudanprovider.data.GeoPoint
 import com.waqas.sudanprovider.data.LocalStore
 import com.waqas.sudanprovider.data.MemberLogic
 import com.waqas.sudanprovider.data.MemberStatus
+import com.waqas.sudanprovider.data.NotificationPermissionLogic
 import com.waqas.sudanprovider.data.Order
+import com.waqas.sudanprovider.data.OrderEvent
+import com.waqas.sudanprovider.data.OrderEventKind
+import com.waqas.sudanprovider.data.OrderEventLogic
 import com.waqas.sudanprovider.data.OrderLogic
 import com.waqas.sudanprovider.data.OrderStatus
 import com.waqas.sudanprovider.data.Pricing
@@ -100,6 +115,20 @@ class MainActivity : Activity() {
     private var locationTimeoutRunnable: Runnable? = null
 
     private lateinit var content: FrameLayout
+    /** تنبيه ثابت أسفل الشاشة عند تعطيل إشعارات الطلبات. */
+    private lateinit var notificationBanner: LinearLayout
+    private var notificationBannerShown: Boolean? = null
+    /**
+     * خط أساس كشف الأحداث: أول تحميل ناجح من الخادم بعد الدخول
+     * لا يُشعِر بشيء، وما بعده يُقارن بالمعروض فعلًا. بصمات
+     * الأحداث المشعَر بها تمنع التكرار داخل الجلسة.
+     */
+    private var ordersBaselineEstablished: Boolean = false
+    private var ordersBaselineUid: String = ""
+    private val seenOrderEventFingerprints = mutableSetOf<String>()
+    private var eventDialog: AlertDialog? = null
+    private var permissionDialog: AlertDialog? = null
+    private var tonePlayer: MediaPlayer? = null
     private val navItems = mutableMapOf<Tab, LinearLayout>()
     private var currentTab: Tab = Tab.ORDERS
     private val stack = mutableListOf<() -> View>()
@@ -135,8 +164,16 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         )
+        notificationBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            visibility = View.GONE
+        }
+        root.addView(notificationBanner)
         root.addView(bottomNav())
         setContentView(root)
+        createOrderNotificationChannel()
+        updateNotificationBanner()
         if (settings.isSignedIn) {
             replaceRoot(Tab.ORDERS) { ordersScreen() }
             checkMemberStatus()
@@ -144,13 +181,23 @@ class MainActivity : Activity() {
         } else {
             replaceRoot(Tab.ACCOUNT) { accountScreen() }
         }
+        handleNotificationIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        createOrderNotificationChannel()
+        updateNotificationBanner()
+        maybeRequestNotificationPermissionOnFirstEntry()
         // إبقاء الطلبات حية أثناء الواجهة: جلب فوري عند العودة
-        // (يتخطاه الحارس إن كان تحميل جاريًا) ثم نبضة كل 15 ثانية.
+        // (يتخطاه الحارس إن كان تحميل جاريًا) ثم نبضة كل 3 ثوانٍ.
         startOrdersAutoRefresh(immediate = true)
     }
 
@@ -166,6 +213,11 @@ class MainActivity : Activity() {
         activityResumed = false
         stopOrdersAutoRefresh()
         stopLocationUpdates()
+        eventDialog?.dismiss()
+        eventDialog = null
+        permissionDialog?.dismiss()
+        permissionDialog = null
+        releaseNotificationTone()
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -197,6 +249,28 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() = render()
+
+    private fun findScrollView(view: View): ScrollView? {
+        if (view is ScrollView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findScrollView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * إعادة رسم عند تغيّر فعلي من التحديث الحي مع حفظ موضع
+     * التمرير، فلا تقفز الشاشة إلى الأعلى كل نبضة.
+     */
+    private fun refreshPreservingScroll() {
+        val scrollY = findScrollView(content)?.scrollY ?: 0
+        render()
+        if (scrollY > 0) {
+            content.post { findScrollView(content)?.scrollTo(0, scrollY) }
+        }
+    }
 
     private fun render() {
         // التحديث التلقائي مرتبط بدورة حياة الواجهة لا بإعادة الرسم،
@@ -659,28 +733,93 @@ class MainActivity : Activity() {
             afterLoad?.invoke()
             return
         }
+        // لا تحميلات متزامنة ولا متراكمة: إن كان جلب طلبات جاريًا
+        // (نبضة حية أو تحميل شامل) فهو سيحدّث البيانات نفسها.
+        if (ordersLoadInFlightCount > 0) {
+            afterLoad?.invoke()
+            return
+        }
         dataLoadAttempted = true
         ordersLoadInFlightCount++
+        val uid = settings.uid
+        var freshProvider: Provider? = null
+        var freshProducts: List<ProviderProduct> = emptyList()
+        var freshOrders: List<Order>? = null
         runAsync({
             val client = FirebaseClient(settings)
-            myProvider = client.fetchMyProvider()
-            myProducts = client.fetchMyProducts()
-            incomingOrders = client.fetchIncomingOrders().toMutableList()
+            freshProvider = client.fetchMyProvider()
+            freshProducts = client.fetchMyProducts()
+            freshOrders = client.fetchIncomingOrders()
             local.saveSettings(settings)
-            local.saveOrders(incomingOrders)
             null
         }) { error ->
             ordersLoadInFlightCount--
-            if (error == null &&
-                screenKind in listOf("orders", "products", "service", "orderDetail")
-            ) {
-                refresh()
+            var events: List<OrderEvent> = emptyList()
+            if (error == null && settings.isSignedIn && settings.uid == uid) {
+                myProvider = freshProvider
+                myProducts = freshProducts
+                freshOrders?.let { events = applyFreshOrders(it, uid).second }
+                if (!activityDestroyed &&
+                    screenKind in listOf("orders", "products", "service", "orderDetail")
+                ) {
+                    refreshPreservingScroll()
+                }
+                // أحداث ما بعد خط الأساس فقط؛ أول تحميل صامت.
+                presentOrderEvents(events)
             }
             afterLoad?.invoke()
             // بعد أي تحميل شامل (بدء، دخول، يدوي) النبضة التالية
-            // بعد 15 ثانية؛ وإن لم نكن في الواجهة أو مسجلين لا تبدأ.
+            // بعد 3 ثوانٍ؛ وإن لم نكن في الواجهة أو مسجلين لا تبدأ.
             startOrdersAutoRefresh(immediate = false)
         }
+    }
+
+    /**
+     * يطبّق قائمة طلبات طازجة من الخادم: يكشف أحداثها المهمة
+     * مقارنة بالمعروض فعلًا، ويحفظها، ويعيد (هل تغيّرت البيانات
+     * فعليًا، الأحداث الواجب إشعارها). أول تطبيق ناجح بعد
+     * الدخول خط أساس صامت بلا إشعارات. عند
+     * [establishBaseline]=false (تحديث طلب واحد) لا يُنشأ خط
+     * أساس من قائمة جزئية، ولا أحداث قبل قيام خط الأساس الكامل.
+     */
+    private fun applyFreshOrders(
+        fresh: List<Order>,
+        uid: String,
+        establishBaseline: Boolean = true
+    ): Pair<Boolean, List<OrderEvent>> {
+        val baselineReady = ordersBaselineEstablished && ordersBaselineUid == uid
+        val events = if (baselineReady) {
+            OrderEventLogic.detect(
+                previous = incomingOrders,
+                current = fresh,
+                isFirstLoad = false,
+                seenFingerprints = seenOrderEventFingerprints
+            )
+        } else {
+            emptyList()
+        }
+        val changed = OrderLogic.ordersFingerprint(incomingOrders) !=
+            OrderLogic.ordersFingerprint(fresh)
+        incomingOrders = fresh.toMutableList()
+        local.saveOrders(incomingOrders)
+        if (establishBaseline) {
+            ordersBaselineEstablished = true
+            ordersBaselineUid = uid
+        }
+        if (events.isNotEmpty()) {
+            if (seenOrderEventFingerprints.size > 1_000) {
+                seenOrderEventFingerprints.clear()
+            }
+            seenOrderEventFingerprints.addAll(events.map { it.fingerprint })
+        }
+        return changed to events
+    }
+
+    /** يصفّر خط أساس الأحداث وبصماتها عند الدخول أو الخروج. */
+    private fun resetOrderEventBaseline() {
+        ordersBaselineEstablished = false
+        ordersBaselineUid = ""
+        seenOrderEventFingerprints.clear()
     }
 
     // ---------- موقع خدمتي ----------
@@ -741,6 +880,15 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_REQUEST_CODE) {
+            updateNotificationBanner()
+            if (notificationPermissionGranted()) {
+                toast("تم تفعيل إشعارات الطلبات بصوت عالٍ.")
+            } else {
+                toast("بدون إذن الإشعارات قد يفوتك طلب جديد؛ فعّله من الإعدادات.")
+            }
+            return
+        }
         if (requestCode != LOCATION_REQUEST_CODE) return
         val fill = pendingLocationFill
         pendingLocationFill = null
@@ -854,7 +1002,11 @@ class MainActivity : Activity() {
 
     private companion object {
         const val LOCATION_REQUEST_CODE = 42
-        const val ORDERS_AUTO_REFRESH_MILLIS = 15_000L
+        const val NOTIFICATION_REQUEST_CODE = 43
+        /** نبضة إبقاء الطلبات الواردة وتفاصيل المفتوح حية. */
+        const val ORDERS_AUTO_REFRESH_MILLIS = 3_000L
+        const val ORDER_CHANNEL_ID = "orders_loud_v1"
+        const val EXTRA_OPEN_ORDER_ID = "open_order_id"
     }
 
     // ---------- الطلبات الواردة ----------
@@ -1004,6 +1156,32 @@ class MainActivity : Activity() {
         return card
     }
 
+    /**
+     * يثبّت تغيير حالة أجراه المقدم بنفسه في خط الأساس المحلي
+     * وبصمات الأحداث، فلا يصله إشعار صاخب عن فعله هو عند
+     * إعادة الجلب التالية.
+     */
+    private fun markOwnStatusChange(
+        serverId: String,
+        fromStatus: OrderStatus,
+        toStatus: OrderStatus
+    ) {
+        incomingOrders.firstOrNull { it.serverId == serverId }?.let { stored ->
+            stored.status = toStatus
+            stored.updatedAt = System.currentTimeMillis()
+        }
+        local.saveOrders(incomingOrders)
+        seenOrderEventFingerprints.add(
+            OrderEventLogic.fingerprint(
+                kind = OrderEventKind.STATUS_CHANGED,
+                orderId = serverId,
+                fromStatus = fromStatus,
+                toStatus = toStatus,
+                courierIdentity = ""
+            )
+        )
+    }
+
     /** ينقل الطلب إلى مرحلته التالية عند المقدم على الخادم. */
     private fun advanceOrder(order: Order) {
         val next = ProviderLogic.nextStatus(order.status) ?: return
@@ -1015,6 +1193,9 @@ class MainActivity : Activity() {
             null
         }) { error ->
             if (error == null) {
+                // تغييري أنا لحالة الطلب لا يُشعِرني: أحدّث خط
+                // الأساس محليًا وأحفظ بصمة الانتقال قبل إعادة الجلب.
+                markOwnStatusChange(order.serverId, order.status, next)
                 toast(
                     when (next) {
                         OrderStatus.ACCEPTED -> "قبلت الطلب، بالتوفيق."
@@ -1023,6 +1204,9 @@ class MainActivity : Activity() {
                         else -> "تم تحديث الطلب."
                     }
                 )
+                if (screenKind in listOf("orders", "orderDetail")) {
+                    refreshPreservingScroll()
+                }
                 loadAll(force = true)
             } else {
                 toast(error)
@@ -1045,7 +1229,13 @@ class MainActivity : Activity() {
                 null
             }) { error ->
                 if (error == null) {
+                    markOwnStatusChange(
+                        order.serverId, order.status, OrderStatus.CANCELLED
+                    )
                     toast("أُلغي الطلب.")
+                    if (screenKind in listOf("orders", "orderDetail")) {
+                        refreshPreservingScroll()
+                    }
                     loadAll(force = true)
                 } else {
                     toast(error)
@@ -1064,7 +1254,7 @@ class MainActivity : Activity() {
     /**
      * يبدأ سلسلة النبضات أو يعيد ضبطها: يزيل أي نبضة معلقة أولًا
      * فتبقى نبضة واحدة فقط مهما تعددت مرات البدء، ثم يجلب فورًا
-     * عند [immediate] ويجدول النبضة التالية بعد 15 ثانية.
+     * عند [immediate] ويجدول النبضة التالية بعد 3 ثوانٍ.
      */
     private fun startOrdersAutoRefresh(immediate: Boolean) {
         stopOrdersAutoRefresh()
@@ -1087,12 +1277,15 @@ class MainActivity : Activity() {
     }
 
     /**
-     * يجلب الطلبات الواردة في الخلفية دون تحميل ثانٍ فوق تحميل
-     * جارٍ، ولا يمس الواجهة إلا إن تغيرت بصمة البيانات فعليًا.
-     * عند التغير تُعاد شاشة الطلبات أو تفاصيل الطلب المفتوحة،
-     * فتُبنى أزرار المراحل من الحالة الجديدة نفسها. الشاشات
-     * الأخرى (خدمتي، أصنافي، حسابي) لا تُعاد حتى لا يضيع إدخالها،
-     * والبيانات المحدثة تنتظرها عند الرجوع إلى الطلبات.
+     * نبضة keep-alive واحدة كل 3 ثوانٍ: طلب شبكة واحد يجلب
+     * قائمة الطلبات الواردة، فتتحدث بها شاشة الطلبات وتفاصيل
+     * الطلب المفتوح معًا دون طلب ثانٍ للتفاصيل. لا تحميل فوق
+     * تحميل جارٍ (نبضة بطيئة تتخطى التالية بدل التراكم)، ولا
+     * إعادة رسم إلا عند تغيّر بصمة البيانات فعليًا فلا وميض.
+     * عند التغير تُعاد شاشة الطلبات أو التفاصيل المفتوحة مع
+     * حفظ موضع التمرير، فتُبنى أزرار المراحل من الحالة الجديدة.
+     * الشاشات الأخرى (خدمتي، أصنافي، حسابي) لا تُعاد حتى لا
+     * يضيع إدخالها، لكن أحداث الطلبات المهمة تُشعَر فيها أيضًا.
      */
     private fun pollIncomingOrders() {
         if (!canAutoRefreshOrders() || ordersLoadInFlightCount > 0) return
@@ -1114,21 +1307,17 @@ class MainActivity : Activity() {
             if (!settings.isSignedIn || settings.uid != uid) return@runAsync
             // اكتمل الجلب والواجهة متوقفة: تُتجاهل النتيجة ولا
             // تُطبق، حتى يجلب onResume فورًا ويقارن بالمعروض
-            // فعلًا فيرسم عند التغير، بدل بيانات مطبقة لم تُرسم.
+            // فعلًا فيرسم ويُشعِر عند التغير، بدل بيانات مطبقة
+            // لم تُرسم ولم يُشعَر بها.
             if (!activityResumed) return@runAsync
-            if (OrderLogic.ordersFingerprint(incomingOrders) ==
-                OrderLogic.ordersFingerprint(fresh)
-            ) {
-                return@runAsync
-            }
-            incomingOrders = fresh.toMutableList()
-            local.saveOrders(incomingOrders)
-            if (activityResumed && !memberDeleted &&
+            val (changed, events) = applyFreshOrders(fresh, uid)
+            if (changed && !memberDeleted &&
                 !MemberLogic.isFrozen(memberStatus) &&
                 screenKind in listOf("orders", "orderDetail")
             ) {
-                refresh()
+                refreshPreservingScroll()
             }
+            presentOrderEvents(events)
         }
     }
 
@@ -1157,14 +1346,364 @@ class MainActivity : Activity() {
             val updated = incomingOrders.toMutableList()
             val index = updated.indexOfFirst { it.serverId == serverId }
             if (index >= 0) updated[index] = fresh else updated.add(0, fresh)
-            if (OrderLogic.ordersFingerprint(incomingOrders) ==
-                OrderLogic.ordersFingerprint(updated)
-            ) {
-                return@runAsync
+            // قائمة جزئية: لا خط أساس منها، والأحداث بعد قيامه فقط.
+            val (changed, events) = applyFreshOrders(
+                updated, uid, establishBaseline = false
+            )
+            if (changed && screenKind == "orderDetail") {
+                refreshPreservingScroll()
             }
-            incomingOrders = updated
-            local.saveOrders(incomingOrders)
-            if (activityResumed && screenKind == "orderDetail") refresh()
+            presentOrderEvents(events)
+        }
+    }
+
+    // ---------- إشعارات الطلبات الإلزامية بصوت عالٍ ----------
+
+    /**
+     * إشعارات الطلبات إلزامية ولا مفتاح إيقاف لها داخل التطبيق:
+     * عند طلب جديد أو تغيّر حالة أو إسناد مندوب أو تسليم من
+     * التحديث الحي يظهر إشعار منبثق داخل التطبيق، وإشعار على
+     * ستار الهاتف بقناة أهمية عالية صوتها نغمة التطبيق، وتُشغَّل
+     * النغمة داخل التطبيق بأقصى مستوى يسمح به النظام. إعدادات
+     * النظام وحدها (إذن الإشعارات، مستوى الصوت، عدم الإزعاج)
+     * قد تخفضها، ولذلك يُطلب الإذن بإلحاح ويبقى تنبيه ثابت عند
+     * تعطيلها.
+     */
+
+    private fun notificationToneUri(): Uri =
+        Uri.parse("android.resource://$packageName/${R.raw.notification_tone}")
+
+    private fun notificationAudioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+    /**
+     * قناة إشعارات الطلبات على API 26+: أهمية عالية (منبثقة على
+     * الشاشة)، صوتها نغمة التطبيق، واهتزاز. إنشاء القناة
+     * بالمعرّف نفسه مرارًا آمن؛ النظام يحتفظ بتعديلات المستخدم
+     * عليها من إعداداته إن غيّرها.
+     */
+    private fun createOrderNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+            as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            ORDER_CHANNEL_ID,
+            "طلبات خدماتنا الواردة",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "تنبيهات إلزامية بصوت عالٍ عند وصول طلب جديد " +
+                "أو تغيّر حالته أو إسناد مندوب أو تسليمه."
+            setSound(notificationToneUri(), notificationAudioAttributes())
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 350L, 150L, 350L)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    /** إذن الإشعارات ممنوح؛ قبل أندرويد 13 لا إذن runtime أصلًا. */
+    private fun notificationPermissionGranted(): Boolean =
+        !NotificationPermissionLogic.needsRuntimePermission(Build.VERSION.SDK_INT) ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * هل تصل إشعارات الستار فعلًا؟ معطلة إن أوقفها المستخدم
+     * للتطبيق كله، أو خفّض قناة الطلبات إلى «بدون أهمية».
+     */
+    private fun orderNotificationsEnabled(): Boolean {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+            as? NotificationManager ?: return false
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(ORDER_CHANNEL_ID)
+            if (channel != null &&
+                channel.importance == NotificationManager.IMPORTANCE_NONE
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * التنبيه الثابت أسفل كل الشاشات عند رفض الإذن أو تعطيل
+     * الإشعارات، يطلب تفعيلها من الإعدادات ولا يختفي إلا
+     * بتفعيلها فعلًا. لا يُعاد بناؤه إلا عند تبدّل حالته.
+     */
+    private fun updateNotificationBanner() {
+        if (!::notificationBanner.isInitialized) return
+        val show = NotificationPermissionLogic.shouldShowBanner(
+            sdkInt = Build.VERSION.SDK_INT,
+            permissionGranted = notificationPermissionGranted(),
+            notificationsEnabled = orderNotificationsEnabled()
+        )
+        if (notificationBannerShown == show) return
+        notificationBannerShown = show
+        notificationBanner.removeAllViews()
+        notificationBanner.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        notificationBanner.setBackgroundColor(Design.RED_SOFT)
+        notificationBanner.gravity = Gravity.CENTER_VERTICAL
+        notificationBanner.setPadding(dp(14), dp(10), dp(14), dp(10))
+        notificationBanner.addView(
+            tv(
+                "تنبيه: إشعارات الطلبات غير مفعّلة، وقد يفوتك طلب جديد. " +
+                    "فعّلها من إعدادات الهاتف لتصلك بصوت عالٍ.",
+                13f, Design.RED, bold = true
+            ),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val action = tv("فتح الإعدادات", 13f, Color.WHITE, bold = true).apply {
+            background = Design.pill(this@MainActivity, Design.RED)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            gravity = Gravity.CENTER
+            Design.pressable(this)
+            setOnClickListener { openNotificationSettings() }
+        }
+        val actionParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        actionParams.marginStart = dp(10)
+        notificationBanner.addView(action, actionParams)
+    }
+
+    /** يفتح إعدادات إشعارات هذا التطبيق في نظام الهاتف. */
+    private fun openNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:$packageName"))
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:$packageName"))
+                )
+            } catch (ignored: Exception) {
+                toast("افتح إعدادات الهاتف ثم التطبيقات ثم خدماتنا لتفعيل الإشعارات.")
+            }
+        }
+    }
+
+    /**
+     * طلب إذن الإشعارات بإلحاح واضح عند أول دخول (أندرويد 13+):
+     * شرح صريح أنه لازم لاستقبال الطلبات قبل طلب النظام، وإن
+     * رُفض بقي التنبيه الثابت في الشاشة. يُطلب مرة واحدة؛ بعدها
+     * التفعيل من الإعدادات عبر التنبيه الثابت.
+     */
+    private fun maybeRequestNotificationPermissionOnFirstEntry() {
+        if (activityDestroyed || isFinishing) return
+        if (!NotificationPermissionLogic.shouldRequestPermission(
+                Build.VERSION.SDK_INT, notificationPermissionGranted()
+            )
+        ) {
+            return
+        }
+        if (local.wasNotificationPermissionAsked()) return
+        if (permissionDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("فعّل إشعارات الطلبات الآن")
+            .setMessage(
+                "الإشعارات لازم لاستقبال الطلبات: بدونها قد يصلك طلب " +
+                    "جديد من عميل ولا تنتبه له فيضيع عليك.\n\n" +
+                    "عند تفعيلها ستصلك بصوت عالٍ عند كل طلب جديد وارد، " +
+                    "وعند تغيّر حالة طلب، وإسناد مندوب، وتسليم الطلب. " +
+                    "لا يوجد مفتاح إيقاف لها داخل التطبيق."
+            )
+            .setPositiveButton("تفعيل الإشعارات الآن") { _, _ ->
+                local.markNotificationPermissionAsked()
+                requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    NOTIFICATION_REQUEST_CODE
+                )
+            }
+            .setNegativeButton("ليس الآن", null)
+            .setOnDismissListener {
+                local.markNotificationPermissionAsked()
+                permissionDialog = null
+                updateNotificationBanner()
+            }
+            .create()
+        permissionDialog = dialog
+        dialog.show()
+    }
+
+    /** الضغط على إشعار الستار يفتح التطبيق، وتفاصيل الطلب إن وُجد. */
+    private fun handleNotificationIntent(intent: Intent?) {
+        val orderId = intent?.getStringExtra(EXTRA_OPEN_ORDER_ID) ?: return
+        intent.removeExtra(EXTRA_OPEN_ORDER_ID)
+        if (settings.isSignedIn) openOrderFromNotification(orderId)
+    }
+
+    private fun openOrderFromNotification(orderId: String) {
+        if (orderId.isNotBlank() &&
+            incomingOrders.any { it.serverId == orderId }
+        ) {
+            replaceRoot(Tab.ORDERS) { ordersScreen() }
+            go { orderDetailScreen(orderId) }
+        } else {
+            replaceRoot(Tab.ORDERS) { ordersScreen() }
+        }
+    }
+
+    /**
+     * يعرض أحداث دفعة واحدة: إشعار ستار لكل حدث، النغمة مرة
+     * واحدة بأقصى مستوى، وإشعار منبثق واحد داخل التطبيق يجمعها
+     * فلا تتكدس النوافذ. لا شيء عند غياب الأحداث أو تدمير الشاشة.
+     */
+    private fun presentOrderEvents(events: List<OrderEvent>) {
+        if (events.isEmpty() || activityDestroyed) return
+        events.forEach { postOrderShadeNotification(it) }
+        playNotificationTone()
+        if (!activityResumed || isFinishing) return
+        // حدث طلب أهم من شرح الإذن المعلّق؛ التنبيه الثابت يبقى.
+        permissionDialog?.dismiss()
+        eventDialog?.dismiss()
+        val single = events.singleOrNull()
+        val shownLines = events.take(6).map { "• ${it.title}: ${it.body}" }
+        val message = buildString {
+            append(shownLines.joinToString("\n"))
+            if (events.size > shownLines.size) {
+                append("\nو${events.size - shownLines.size} تنبيهات أخرى في قائمة الطلبات.")
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(single?.title ?: "تنبيهات طلبات (${events.size})")
+            .setMessage(message)
+            .setPositiveButton(
+                if (single != null) "عرض الطلب" else "عرض الطلبات"
+            ) { _, _ ->
+                if (single != null) {
+                    openOrderFromNotification(single.orderId)
+                } else {
+                    replaceRoot(Tab.ORDERS) { ordersScreen() }
+                }
+            }
+            .setNegativeButton("حسنًا", null)
+            .setOnDismissListener { eventDialog = null }
+            .create()
+        eventDialog = dialog
+        dialog.show()
+    }
+
+    /**
+     * إشعار ستار الهاتف لحدث واحد: قناة أهمية عالية بصوت النغمة
+     * على API 26+، وأولوية قصوى والصوت نفسه قبلها (minSdk 24).
+     * أيقونة التطبيق، والضغط يفتح التطبيق على الطلب.
+     */
+    private fun postOrderShadeNotification(event: OrderEvent) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+            as? NotificationManager ?: return
+        createOrderNotificationChannel()
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_ORDER_ID, event.orderId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            event.fingerprint.hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, ORDER_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(event.title)
+            .setContentText(event.body)
+            .setStyle(Notification.BigTextStyle().bigText(event.body))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            builder.setPriority(Notification.PRIORITY_MAX)
+            @Suppress("DEPRECATION")
+            builder.setSound(
+                notificationToneUri(), AudioManager.STREAM_NOTIFICATION
+            )
+            builder.setVibrate(longArrayOf(0L, 350L, 150L, 350L))
+        }
+        val notificationId = (event.fingerprint.hashCode() and Int.MAX_VALUE) + 1_000
+        try {
+            manager.notify(notificationId, builder.build())
+        } catch (e: SecurityException) {
+            // إذن الإشعارات مرفوض: التنبيه الثابت والمنبثق والنغمة
+            // داخل التطبيق ما زالت تعمل، ولا انهيار.
+        } catch (e: Exception) {
+            // تعذّر إشعار الستار لا يكسر التحديث الحي.
+        }
+    }
+
+    /**
+     * تشغيل نغمة الإشعار داخل التطبيق عند الحدث المهم بأقصى
+     * مستوى للاعب (1.0) على مجرى نغمة الإشعارات؛ مستوى صوت
+     * الجهاز وعدم الإزعاج يبقيان بيد نظام الهاتف. نغمة جديدة
+     * توقف السابقة فلا تتراكب الأصوات.
+     */
+    private fun playNotificationTone() {
+        releaseNotificationTone()
+        var descriptor: android.content.res.AssetFileDescriptor? = null
+        try {
+            descriptor = resources.openRawResourceFd(R.raw.notification_tone)
+            val player = MediaPlayer()
+            tonePlayer = player
+            player.setAudioAttributes(notificationAudioAttributes())
+            player.setDataSource(
+                descriptor.fileDescriptor,
+                descriptor.startOffset,
+                descriptor.length
+            )
+            player.setVolume(1f, 1f)
+            player.setOnCompletionListener { releaseNotificationTone(it) }
+            player.setOnErrorListener { mp, _, _ ->
+                releaseNotificationTone(mp)
+                true
+            }
+            player.prepare()
+            player.start()
+        } catch (e: Exception) {
+            releaseNotificationTone()
+        } finally {
+            try {
+                descriptor?.close()
+            } catch (ignored: Exception) {
+                // لا شيء يلزم عند تعذر الإغلاق.
+            }
+        }
+    }
+
+    private fun releaseNotificationTone(player: MediaPlayer? = tonePlayer) {
+        if (player == null) return
+        if (tonePlayer === player) tonePlayer = null
+        try {
+            player.stop()
+        } catch (ignored: Exception) {
+            // لم يبدأ أو انتهى؛ التحرير وحده يكفي.
+        }
+        try {
+            player.release()
+        } catch (ignored: Exception) {
+            // لا شيء يلزم عند تعذر التحرير.
         }
     }
 
@@ -2078,7 +2617,7 @@ class MainActivity : Activity() {
         aboutTexts.addView(
             tv("خدماتنا — تطبيق مقدم الخدمة", 15f, Design.INK, bold = true)
         )
-        aboutTexts.addView(tv("الإصدار 1.0.2", 12f, Design.MUTED))
+        aboutTexts.addView(tv("الإصدار 1.0.3", 12f, Design.MUTED))
         aboutRow.addView(
             aboutTexts,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -2151,6 +2690,9 @@ class MainActivity : Activity() {
         myProducts = emptyList()
         incomingOrders = mutableListOf()
         dataLoadAttempted = false
+        resetOrderEventBaseline()
+        eventDialog?.dismiss()
+        eventDialog = null
         stopOrdersAutoRefresh()
         toast("تم تسجيل الخروج.")
         replaceRoot(Tab.ACCOUNT) { accountScreen() }
@@ -2248,6 +2790,8 @@ class MainActivity : Activity() {
                         if (!memberDeleted && !MemberLogic.isFrozen(memberStatus)) {
                             toast("أهلًا بيك، تم تسجيل الدخول كمقدم خدمة.")
                             dataLoadAttempted = false
+                            // أول تحميل بعد الدخول خط أساس صامت.
+                            resetOrderEventBaseline()
                             loadAll(force = true) {
                                 if (myProvider == null) {
                                     toast("سجّل بيانات خدمتك لتظهر للعملاء وتصلك الطلبات.")

@@ -75,6 +75,20 @@ class LocalStore(context: Context) {
         }
     }
 
+    // ---------- إذن الإشعارات ----------
+
+    /**
+     * هل طُلب إذن الإشعارات (أندرويد 13+) من قبل؟ يُطلب بإلحاح
+     * عند أول دخول فقط؛ وإن رُفض بقي التنبيه الثابت في الشاشة
+     * يطلب تفعيله من الإعدادات، دون إعادة طلب نظام متكررة.
+     */
+    fun wasNotificationPermissionAsked(): Boolean =
+        prefs.getBoolean("notification_permission_asked", false)
+
+    fun markNotificationPermissionAsked() {
+        prefs.edit().putBoolean("notification_permission_asked", true).apply()
+    }
+
     // ---------- الطلبات ----------
 
     fun loadOrders(): MutableList<Order> {
