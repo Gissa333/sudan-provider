@@ -2,6 +2,9 @@ import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
 
 plugins {
     id("com.android.application")
@@ -105,10 +108,10 @@ fun writeNotificationTone(toneFile: File) {
             for ((start, frequency) in notes) {
                 val dt = t - start
                 if (dt >= 0.0) {
-                    val envelope = kotlin.math.exp(-3.2 * dt)
+                    val envelope = exp(-3.2 * dt)
                     for ((harmonic, amplitude) in harmonics) {
-                        sample += amplitude * envelope * kotlin.math.sin(
-                            2.0 * kotlin.math.PI * frequency * harmonic * dt
+                        sample += amplitude * envelope * sin(
+                            2.0 * PI * frequency * harmonic * dt
                         )
                     }
                 }
