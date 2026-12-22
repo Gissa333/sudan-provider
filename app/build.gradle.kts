@@ -51,28 +51,78 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
-// نغمة الإشعار: الملف الثنائي notification_tone.wav لا يمر عبر موصل
-// GitHub النصي، لذا تُحفظ نسخته المشفرة Base64 في
-// notification_tone.wav.b64 وتُولَّد منه نسخة مطابقة بايتًا ببايت
-// في res/raw قبل دمج الموارد، فيصل الملف نفسه داخل APK.
-val notificationToneB64 = layout.projectDirectory.file("notification_tone.wav.b64")
-val notificationToneWav =
-    layout.projectDirectory.file("src/main/res/raw/notification_tone.wav")
+// نغمة الإشعار: ملف WAV ثنائي لا يمر عبر موصل GitHub النصي، لذا
+// تولّده هذه المهمة تركيبيًا من نص فقط إلى src/main/res/raw قبل
+// preBuild ومهام الموارد، فيبنيه GitHub Actions داخل APK بوصفه
+// R.raw.notification_tone دون دفع الملف الثنائي نفسه.
+// أربيجو: 523.25، 659.25، 783.99، 1046.50، 783.99، 1046.50 هرتز
+// عند 0، 0.18، 0.36، 0.54، 0.85، 1.05 ثانية؛ المدة 2.2 ثانية،
+// 44100Hz أحادي 16-bit، موجات جيبية بتوافقيات وغلاف exp(-3.2t).
 val generateNotificationTone by tasks.registering {
-    inputs.file(notificationToneB64)
-    outputs.file(notificationToneWav)
+    val toneFile = layout.projectDirectory
+        .file("src/main/res/raw/notification_tone.wav").asFile
+    outputs.file(toneFile)
+    outputs.upToDateWhen { false }
     doLast {
-        val bytes = java.util.Base64.getMimeDecoder()
-            .decode(notificationToneB64.asFile.readText())
-        val out = notificationToneWav.asFile
-        out.parentFile.mkdirs()
-        if (!out.exists() || !out.readBytes().contentEquals(bytes)) {
-            out.writeBytes(bytes)
+        val sampleRate = 44100
+        val frameCount = (sampleRate * 2.2).toInt()
+        val notes = listOf(
+            0.0 to 523.25,
+            0.18 to 659.25,
+            0.36 to 783.99,
+            0.54 to 1046.50,
+            0.85 to 783.99,
+            1.05 to 1046.50
+        )
+        val harmonics = listOf(1 to 0.42, 2 to 0.15, 3 to 0.05)
+        val dataSize = frameCount * 2
+        toneFile.parentFile.mkdirs()
+        java.io.DataOutputStream(
+            java.io.BufferedOutputStream(java.io.FileOutputStream(toneFile))
+        ).use { out ->
+            fun writeIntLE(value: Int) {
+                out.write(value and 0xff)
+                out.write((value shr 8) and 0xff)
+                out.write((value shr 16) and 0xff)
+                out.write((value shr 24) and 0xff)
+            }
+            fun writeShortLE(value: Int) {
+                out.write(value and 0xff)
+                out.write((value shr 8) and 0xff)
+            }
+            out.writeBytes("RIFF")
+            writeIntLE(36 + dataSize)
+            out.writeBytes("WAVE")
+            out.writeBytes("fmt ")
+            writeIntLE(16)
+            writeShortLE(1)
+            writeShortLE(1)
+            writeIntLE(sampleRate)
+            writeIntLE(sampleRate * 2)
+            writeShortLE(2)
+            writeShortLE(16)
+            out.writeBytes("data")
+            writeIntLE(dataSize)
+            for (frame in 0 until frameCount) {
+                val t = frame.toDouble() / sampleRate
+                var sample = 0.0
+                for ((start, frequency) in notes) {
+                    val dt = t - start
+                    if (dt >= 0.0) {
+                        val envelope = kotlin.math.exp(-3.2 * dt)
+                        for ((harmonic, amplitude) in harmonics) {
+                            sample += amplitude * envelope * kotlin.math.sin(
+                                2.0 * kotlin.math.PI * frequency * harmonic * dt
+                            )
+                        }
+                    }
+                }
+                val pcm = (sample.coerceIn(-1.0, 1.0) * 32767.0).toInt()
+                writeShortLE(pcm)
+            }
         }
     }
 }
 tasks.matching {
-    (it.name.startsWith("merge") && it.name.endsWith("Resources")) ||
-        (it.name.startsWith("process") && it.name.endsWith("Resources")) ||
-        it.name == "preBuild"
+    it.name == "preBuild" || it.name.endsWith("Resources")
 }.configureEach { dependsOn(generateNotificationTone) }
