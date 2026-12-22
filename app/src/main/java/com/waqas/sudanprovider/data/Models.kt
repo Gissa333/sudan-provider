@@ -203,6 +203,71 @@ object OrderLogic {
         OrderStatus.DELIVERED to "تم التسليم"
     )
 
+    /**
+     * بصمة دقيقة لبيانات الطلبات كلها بترتيبها: تتساوى بصمتا قائمتين
+     * فقط إن تطابق كل حقل معروض أو مؤثر في كل طلب، فلا تُعاد إعادة
+     * رسم الواجهة عند التحديث التلقائي إلا عند تغير فعلي. كل حقل
+     * يُسبق بطوله حتى لا تلتبس حدود الحقول مهما احتوت النصوص.
+     */
+    fun ordersFingerprint(orders: List<Order>): String {
+        val builder = StringBuilder()
+        fun field(value: Any?) {
+            val text = value?.toString() ?: ""
+            builder.append(text.length).append(':').append(text).append('|')
+        }
+        field(orders.size)
+        orders.forEach { order ->
+            field(order.id)
+            field(order.serverId)
+            field(order.type.name)
+            field(order.title)
+            field(order.lines.size)
+            order.lines.forEach { line ->
+                field(line.name)
+                field(line.quantity)
+                field(line.unitPrice)
+            }
+            field(order.subtotal)
+            field(order.deliveryFee)
+            field(order.total)
+            field(order.address)
+            field(order.phone)
+            field(order.notes)
+            field(order.createdAt)
+            field(order.status.serverValue)
+            field(order.customerName)
+            field(order.customerDistrict)
+            field(order.customerLat)
+            field(order.customerLng)
+            field(order.providerId)
+            field(order.providerName)
+            field(order.providerType)
+            field(order.providerDistrict)
+            field(order.providerAddress)
+            field(order.providerPhone)
+            field(order.providerLat)
+            field(order.providerLng)
+            field(order.itemsText)
+            field(order.updatedAt)
+            field(order.acceptedAt)
+            field(order.preparingAt)
+            field(order.readyAt)
+            field(order.pickedUpAt)
+            field(order.onTheWayAt)
+            field(order.deliveredAt)
+            field(order.cancelledAt)
+            field(order.cancelReason)
+            field(order.courierId)
+            field(order.courierName)
+            field(order.courierPhone)
+            field(order.courierLat)
+            field(order.courierLng)
+            field(order.courierUpdatedAt)
+            field(order.courierArrivedAt)
+        }
+        return builder.toString()
+    }
+
     private fun stageTime(order: Order, status: OrderStatus): Long = when (status) {
         OrderStatus.PENDING -> order.createdAt
         OrderStatus.ACCEPTED -> order.acceptedAt

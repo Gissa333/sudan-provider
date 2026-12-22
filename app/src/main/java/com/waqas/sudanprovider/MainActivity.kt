@@ -83,9 +83,18 @@ class MainActivity : Activity() {
     /** مرشح شاشة الطلبات: 0 الكل، 1 جديدة، 2 قيد التنفيذ، 3 منتهية. */
     private var ordersFilter: Int = 0
     private var screenKind: String = "orders"
-    private var trackingRunnable: Runnable? = null
+    /** الواجهة في المقدمة الآن؛ التحديث التلقائي يعمل عندها فقط. */
+    private var activityResumed: Boolean = false
+    private var activityDestroyed: Boolean = false
+    /**
+     * عدد تحميلات الطلبات الجارية أو المنتظرة في المنفّذ (تلقائي أو
+     * يدوي أو تحميل شامل)؛ التحديث التلقائي لا يبدأ تحميلًا ثانيًا
+     * ما دام العدد فوق الصفر، فلا تتكدس التحميلات عند بطء الشبكة.
+     */
+    private var ordersLoadInFlightCount: Int = 0
     private var pendingLocationFill: ((GeoPoint?) -> Unit)? = null
     private var locationListener: LocationListener? = null
+    private var locationTimeoutRunnable: Runnable? = null
 
     private lateinit var content: FrameLayout
     private val navItems = mutableMapOf<Tab, LinearLayout>()
@@ -95,6 +104,13 @@ class MainActivity : Activity() {
     private var memberDeleted: Boolean = false
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * نبضة التحديث التلقائي للطلبات الواردة. مرجع واحد ثابت حتى
+     * تُزال callbacks الخاصة به بعينها عند الإيقاف، فلا يبقى
+     * Handler محتفظًا بالشاشة بعد مغادرتها أو تدميرها.
+     */
+    private val ordersAutoRefreshRunnable = Runnable { onOrdersAutoRefreshTick() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,17 +145,23 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (screenKind == "orderDetail") refresh()
+        activityResumed = true
+        // إبقاء الطلبات حية أثناء الواجهة: جلب فوري عند العودة
+        // (يتخطاه الحارس إن كان تحميل جاريًا) ثم نبضة كل 15 ثانية.
+        startOrdersAutoRefresh(immediate = true)
     }
 
     override fun onPause() {
         super.onPause()
-        stopTrackingAutoRefresh()
+        activityResumed = false
+        stopOrdersAutoRefresh()
         stopLocationUpdates()
     }
 
     override fun onDestroy() {
-        stopTrackingAutoRefresh()
+        activityDestroyed = true
+        activityResumed = false
+        stopOrdersAutoRefresh()
         stopLocationUpdates()
         executor.shutdownNow()
         super.onDestroy()
@@ -174,7 +196,8 @@ class MainActivity : Activity() {
     private fun refresh() = render()
 
     private fun render() {
-        stopTrackingAutoRefresh()
+        // التحديث التلقائي مرتبط بدورة حياة الواجهة لا بإعادة الرسم،
+        // فلا توقفه إعادة بناء الشاشات.
         if (memberDeleted || MemberLogic.isFrozen(memberStatus)) {
             content.removeAllViews()
             content.addView(
@@ -561,6 +584,7 @@ class MainActivity : Activity() {
             return
         }
         dataLoadAttempted = true
+        ordersLoadInFlightCount++
         runAsync({
             val client = FirebaseClient(settings)
             myProvider = client.fetchMyProvider()
@@ -570,12 +594,16 @@ class MainActivity : Activity() {
             local.saveOrders(incomingOrders)
             null
         }) { error ->
+            ordersLoadInFlightCount--
             if (error == null &&
                 screenKind in listOf("orders", "products", "service", "orderDetail")
             ) {
                 refresh()
             }
             afterLoad?.invoke()
+            // بعد أي تحميل شامل (بدء، دخول، يدوي) النبضة التالية
+            // بعد 15 ثانية؛ وإن لم نكن في الواجهة أو مسجلين لا تبدأ.
+            startOrdersAutoRefresh(immediate = false)
         }
     }
 
@@ -681,6 +709,9 @@ class MainActivity : Activity() {
                 return
             }
             // لا موقع حديث محفوظ: ننتظر قراءة واحدة بمهلة قصيرة.
+            // أي التقاط سابق لم ينتهِ يُلغى أولًا حتى لا يبقى له
+            // مستمع أو مهلة معلقة في Handler.
+            stopLocationUpdates()
             toast("جارٍ التقاط موقع خدمتك…")
             var answered = false
             val listener = object : LocationListener {
@@ -713,13 +744,16 @@ class MainActivity : Activity() {
                 fill(best?.let { GeoPoint(it.latitude, it.longitude) })
                 return
             }
-            mainHandler.postDelayed({
+            val timeout = Runnable {
+                locationTimeoutRunnable = null
                 if (!answered) {
                     answered = true
                     stopLocationUpdates()
                     fill(best?.let { GeoPoint(it.latitude, it.longitude) })
                 }
-            }, 8_000L)
+            }
+            locationTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 8_000L)
         } catch (e: SecurityException) {
             fill(null)
         } catch (e: Exception) {
@@ -728,6 +762,10 @@ class MainActivity : Activity() {
     }
 
     private fun stopLocationUpdates() {
+        // مهلة الالتقاط تُزال مع المستمع دائمًا (إجابة، إيقاف
+        // الواجهة، تدميرها) فلا تستدعي fill بعد مغادرة الشاشة.
+        locationTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        locationTimeoutRunnable = null
         val listener = locationListener ?: return
         locationListener = null
         try {
@@ -738,12 +776,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- تتبع الطلب الحي ----------
-
-
     private companion object {
         const val LOCATION_REQUEST_CODE = 42
-        const val TRACKING_REFRESH_MILLIS = 15_000L
+        const val ORDERS_AUTO_REFRESH_MILLIS = 15_000L
     }
 
     // ---------- الطلبات الواردة ----------
@@ -943,42 +978,117 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun stopTrackingAutoRefresh() {
-        trackingRunnable?.let { mainHandler.removeCallbacks(it) }
-        trackingRunnable = null
+    // ---------- إبقاء الطلبات الواردة حية ----------
+
+    /** التحديث التلقائي لمقدم مسجل غير مجمّد والواجهة في المقدمة. */
+    private fun canAutoRefreshOrders(): Boolean =
+        activityResumed && !activityDestroyed && settings.isSignedIn &&
+            !memberDeleted && !MemberLogic.isFrozen(memberStatus)
+
+    /**
+     * يبدأ سلسلة النبضات أو يعيد ضبطها: يزيل أي نبضة معلقة أولًا
+     * فتبقى نبضة واحدة فقط مهما تعددت مرات البدء، ثم يجلب فورًا
+     * عند [immediate] ويجدول النبضة التالية بعد 15 ثانية.
+     */
+    private fun startOrdersAutoRefresh(immediate: Boolean) {
+        stopOrdersAutoRefresh()
+        if (!canAutoRefreshOrders()) return
+        if (immediate) pollIncomingOrders()
+        mainHandler.postDelayed(ordersAutoRefreshRunnable, ORDERS_AUTO_REFRESH_MILLIS)
     }
 
-    /** تحديث تلقائي أثناء فتح شاشة طلب لم ينتهِ بعد. */
-    private fun startTrackingAutoRefresh(order: Order) {
-        stopTrackingAutoRefresh()
-        if (!settings.isSignedIn || order.serverId.isBlank()) return
-        if (order.status == OrderStatus.DELIVERED ||
-            order.status == OrderStatus.CANCELLED
+    /** يوقف السلسلة ويزيل النبضة المعلقة حتى لا يحتفظ Handler بالشاشة. */
+    private fun stopOrdersAutoRefresh() {
+        mainHandler.removeCallbacks(ordersAutoRefreshRunnable)
+    }
+
+    private fun onOrdersAutoRefreshTick() {
+        // فقدان الأهلية (خروج، تجميد، حذف) ينهي السلسلة؛ تعود
+        // عند onResume أو تسجيل الدخول أو فك التجميد.
+        if (!canAutoRefreshOrders()) return
+        pollIncomingOrders()
+        mainHandler.postDelayed(ordersAutoRefreshRunnable, ORDERS_AUTO_REFRESH_MILLIS)
+    }
+
+    /**
+     * يجلب الطلبات الواردة في الخلفية دون تحميل ثانٍ فوق تحميل
+     * جارٍ، ولا يمس الواجهة إلا إن تغيرت بصمة البيانات فعليًا.
+     * عند التغير تُعاد شاشة الطلبات أو تفاصيل الطلب المفتوحة،
+     * فتُبنى أزرار المراحل من الحالة الجديدة نفسها. الشاشات
+     * الأخرى (خدمتي، أصنافي، حسابي) لا تُعاد حتى لا يضيع إدخالها،
+     * والبيانات المحدثة تنتظرها عند الرجوع إلى الطلبات.
+     */
+    private fun pollIncomingOrders() {
+        if (!canAutoRefreshOrders() || ordersLoadInFlightCount > 0) return
+        val uid = settings.uid
+        ordersLoadInFlightCount++
+        var freshOrders: List<Order>? = null
+        runAsync({
+            freshOrders = FirebaseClient(settings).fetchIncomingOrders()
+            local.saveSettings(settings)
+            null
+        }) { error ->
+            ordersLoadInFlightCount--
+            val fresh = freshOrders
+            // خطأ شبكة عابر: صمت، والنبضة التالية تعيد المحاولة.
+            if (error != null || fresh == null || activityDestroyed) {
+                return@runAsync
+            }
+            // خرج المقدم أو تبدل حسابه أثناء الجلب: لا تُطبق بياناته.
+            if (!settings.isSignedIn || settings.uid != uid) return@runAsync
+            // اكتمل الجلب والواجهة متوقفة: تُتجاهل النتيجة ولا
+            // تُطبق، حتى يجلب onResume فورًا ويقارن بالمعروض
+            // فعلًا فيرسم عند التغير، بدل بيانات مطبقة لم تُرسم.
+            if (!activityResumed) return@runAsync
+            if (OrderLogic.ordersFingerprint(incomingOrders) ==
+                OrderLogic.ordersFingerprint(fresh)
+            ) {
+                return@runAsync
+            }
+            incomingOrders = fresh.toMutableList()
+            local.saveOrders(incomingOrders)
+            if (activityResumed && !memberDeleted &&
+                !MemberLogic.isFrozen(memberStatus) &&
+                screenKind in listOf("orders", "orderDetail")
+            ) {
+                refresh()
+            }
+        }
+    }
+
+    /** تحديث يدوي لطلب واحد من شاشة تفاصيله، بنفس حراس التلقائي. */
+    private fun refreshSingleOrder(serverId: String) {
+        if (!settings.isSignedIn || serverId.isBlank() ||
+            ordersLoadInFlightCount > 0
         ) {
             return
         }
-        val serverId = order.serverId
-        val runnable = Runnable { refreshSingleOrder(serverId) }
-        trackingRunnable = runnable
-        mainHandler.postDelayed(runnable, TRACKING_REFRESH_MILLIS)
-    }
-
-    private fun refreshSingleOrder(serverId: String) {
-        if (!settings.isSignedIn || serverId.isBlank()) return
+        val uid = settings.uid
+        ordersLoadInFlightCount++
+        var freshOrder: Order? = null
         runAsync({
-            val fresh = FirebaseClient(settings).fetchOrder(serverId)
+            freshOrder = FirebaseClient(settings).fetchOrder(serverId)
             local.saveSettings(settings)
-            val index = incomingOrders.indexOfFirst { it.serverId == serverId }
-            if (index >= 0) incomingOrders[index] = fresh else incomingOrders.add(0, fresh)
-            local.saveOrders(incomingOrders)
             null
         }) { error ->
-            if (error == null) {
-                if (screenKind == "orderDetail") refresh()
-            } else if (screenKind == "orderDetail") {
-                val current = incomingOrders.firstOrNull { it.serverId == serverId }
-                if (current != null) startTrackingAutoRefresh(current)
+            ordersLoadInFlightCount--
+            val fresh = freshOrder
+            if (error != null || fresh == null || activityDestroyed) {
+                return@runAsync
             }
+            if (!settings.isSignedIn || settings.uid != uid) return@runAsync
+            if (!activityResumed) return@runAsync
+            val updated = incomingOrders.toMutableList()
+            val index = updated.indexOfFirst { it.serverId == serverId }
+            if (index >= 0) updated[index] = fresh else updated.add(0, fresh)
+            if (OrderLogic.ordersFingerprint(incomingOrders) ==
+                OrderLogic.ordersFingerprint(updated)
+            ) {
+                return@runAsync
+            }
+            incomingOrders = updated
+            local.saveOrders(incomingOrders)
+            if (activityResumed && screenKind == "orderDetail") refresh()
         }
     }
 
@@ -1001,7 +1111,8 @@ class MainActivity : Activity() {
             page.addView(scrollPage(body))
             return page
         }
-        startTrackingAutoRefresh(order)
+        // لا مؤقت خاص بالتفاصيل: نبضة الطلبات العامة تحدّث هذه
+        // الشاشة عند تغير البيانات، وأزرار المراحل تُبنى من الحالة.
 
         val customerCard = cardBox()
         val titleRow = LinearLayout(this).apply {
@@ -1875,7 +1986,7 @@ class MainActivity : Activity() {
         aboutTexts.addView(
             tv("خدماتنا — تطبيق مقدم الخدمة", 15f, Design.INK, bold = true)
         )
-        aboutTexts.addView(tv("الإصدار 1.0.0", 12f, Design.MUTED))
+        aboutTexts.addView(tv("الإصدار 1.0.1", 12f, Design.MUTED))
         aboutRow.addView(
             aboutTexts,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1948,7 +2059,7 @@ class MainActivity : Activity() {
         myProducts = emptyList()
         incomingOrders = mutableListOf()
         dataLoadAttempted = false
-        stopTrackingAutoRefresh()
+        stopOrdersAutoRefresh()
         toast("تم تسجيل الخروج.")
         replaceRoot(Tab.ACCOUNT) { accountScreen() }
     }
@@ -2002,6 +2113,11 @@ class MainActivity : Activity() {
                 }
                 if (!memberDeleted && !MemberLogic.isFrozen(memberStatus)) {
                     loadAll()
+                    // فك التجميد أثناء الواجهة يعيد نبضات الطلبات؛
+                    // الحارس يمنع جلبًا فوق تحميل شامل جارٍ.
+                    startOrdersAutoRefresh(immediate = true)
+                } else {
+                    stopOrdersAutoRefresh()
                 }
                 refresh()
             } else if (showResult) {
@@ -2048,6 +2164,10 @@ class MainActivity : Activity() {
                                     replaceRoot(Tab.ORDERS) { ordersScreen() }
                                 }
                             }
+                            // نبضات الطلبات تبدأ من اكتمال التحميل
+                            // الشامل، فلا جلب مكرر فوقه.
+                        } else {
+                            stopOrdersAutoRefresh()
                         }
                         refresh()
                     } else {

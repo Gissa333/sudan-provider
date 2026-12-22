@@ -14,6 +14,7 @@ import com.waqas.sudanprovider.data.ServiceType
 import com.waqas.sudanprovider.net.FirestoreJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,6 +105,52 @@ class UnifiedModelTest {
         assertEquals(order.acceptedAt, stages[1].atMillis)
         assertEquals(order.readyAt, stages[3].atMillis)
         assertEquals(0L, stages[4].atMillis)
+    }
+
+    @Test
+    fun ordersFingerprintStableForIdenticalData() {
+        val orders = listOf(realOrder(OrderStatus.PENDING))
+        val sameData = listOf(realOrder(OrderStatus.PENDING))
+        assertEquals(
+            OrderLogic.ordersFingerprint(orders),
+            OrderLogic.ordersFingerprint(sameData)
+        )
+        assertEquals(
+            OrderLogic.ordersFingerprint(emptyList()),
+            OrderLogic.ordersFingerprint(emptyList())
+        )
+    }
+
+    @Test
+    fun ordersFingerprintChangesWithAnyDisplayedData() {
+        val base = listOf(realOrder(OrderStatus.PENDING))
+        val fingerprint = OrderLogic.ordersFingerprint(base)
+        // تغير الحالة أو موقع المندوب أو وصول طلب جديد: كلها تغير فعلي.
+        assertNotEquals(
+            fingerprint,
+            OrderLogic.ordersFingerprint(listOf(realOrder(OrderStatus.ACCEPTED)))
+        )
+        assertNotEquals(
+            fingerprint,
+            OrderLogic.ordersFingerprint(
+                listOf(realOrder(OrderStatus.PENDING).apply { courierLat = 15.61 })
+            )
+        )
+        assertNotEquals(
+            fingerprint,
+            OrderLogic.ordersFingerprint(
+                base + realOrder(OrderStatus.PENDING).copy(serverId = "doc-2")
+            )
+        )
+        // انتقال حرف بين حقلين متجاورين لا يلتبس بفضل أطوال الحقول.
+        assertNotEquals(
+            OrderLogic.ordersFingerprint(
+                listOf(realOrder(OrderStatus.PENDING).copy(phone = "أ", notes = "ب"))
+            ),
+            OrderLogic.ordersFingerprint(
+                listOf(realOrder(OrderStatus.PENDING).copy(phone = "أب", notes = ""))
+            )
+        )
     }
 
     @Test
