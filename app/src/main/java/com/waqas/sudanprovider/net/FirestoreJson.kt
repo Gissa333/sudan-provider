@@ -153,6 +153,11 @@ object FirestoreJson {
         "courierLng" to order.courierLng,
         "courierUpdatedAt" to order.courierUpdatedAt,
         "courierArrivedAt" to order.courierArrivedAt,
+        // صورتا إثبات الاستلام والتسليم (Base64 JPEG) ووقتاهما
+        "pickupPhoto" to order.pickupPhoto,
+        "pickupPhotoAt" to order.pickupPhotoAt,
+        "deliveryPhoto" to order.deliveryPhoto,
+        "deliveryPhotoAt" to order.deliveryPhotoAt,
         // توافق مع طلبات v1.1.0 والتجريبية
         "localId" to order.id,
         "type" to order.type.name,
@@ -234,7 +239,11 @@ object FirestoreJson {
             courierLat = fields.double("courierLat"),
             courierLng = fields.double("courierLng"),
             courierUpdatedAt = fields.long("courierUpdatedAt"),
-            courierArrivedAt = fields.long("courierArrivedAt")
+            courierArrivedAt = fields.long("courierArrivedAt"),
+            pickupPhoto = fields.str("pickupPhoto"),
+            pickupPhotoAt = fields.long("pickupPhotoAt"),
+            deliveryPhoto = fields.str("deliveryPhoto"),
+            deliveryPhotoAt = fields.long("deliveryPhotoAt")
         )
     }
 

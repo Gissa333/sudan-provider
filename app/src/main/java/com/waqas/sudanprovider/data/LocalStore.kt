@@ -175,6 +175,10 @@ class LocalStore(context: Context) {
                 .put("courierLng", order.courierLng)
                 .put("courierUpdatedAt", order.courierUpdatedAt)
                 .put("courierArrivedAt", order.courierArrivedAt)
+                .put("pickupPhoto", order.pickupPhoto)
+                .put("pickupPhotoAt", order.pickupPhotoAt)
+                .put("deliveryPhoto", order.deliveryPhoto)
+                .put("deliveryPhotoAt", order.deliveryPhotoAt)
         }
 
         fun orderFromJson(json: JSONObject): Order? {
@@ -235,7 +239,11 @@ class LocalStore(context: Context) {
                     courierLat = json.optDouble("courierLat", 0.0),
                     courierLng = json.optDouble("courierLng", 0.0),
                     courierUpdatedAt = json.optLong("courierUpdatedAt"),
-                    courierArrivedAt = json.optLong("courierArrivedAt")
+                    courierArrivedAt = json.optLong("courierArrivedAt"),
+                    pickupPhoto = json.optString("pickupPhoto"),
+                    pickupPhotoAt = json.optLong("pickupPhotoAt"),
+                    deliveryPhoto = json.optString("deliveryPhoto"),
+                    deliveryPhotoAt = json.optLong("deliveryPhotoAt")
                 )
             } catch (e: Exception) {
                 null

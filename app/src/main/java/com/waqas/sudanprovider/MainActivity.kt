@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.location.Location
@@ -14,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -488,6 +491,79 @@ class MainActivity : Activity() {
 
     private fun formatDate(millis: Long): String =
         SimpleDateFormat("yyyy/MM/dd — HH:mm", Locale.US).format(Date(millis))
+
+    /**
+     * يفك صورة إثبات Base64 JPEG بأمان: البيانات الفارغة أو التالفة
+     * أو ذات الأبعاد غير الصالحة تعيد null بدل الانهيار، وتُصغَّر
+     * الصورة عند الفك حتى لا تستهلك ذاكرة كبيرة. android.util.Base64
+     * وBitmapFactory متاحتان من أول أندرويد، فتعملان على minSdk 24
+     * (بعكس java.util.Base64 التي تحتاج API 26).
+     */
+    private fun decodeProofPhoto(base64: String): Bitmap? {
+        val raw = base64.trim()
+        // قبول بادئة data URI إن وُجدت، والنص الخام كما هو غير ذلك.
+        val cleaned = raw.substringAfter("base64,", raw)
+        // مستند Firestore حدّه 1MiB، فما تجاوز ضعف ذلك تالف لا صورة.
+        if (cleaned.isBlank() || cleaned.length > 2_000_000) return null
+        return try {
+            val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 1024) {
+                sampleSize *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * كتلة صورة إثبات واحدة بعنوانها ووقت التقاطها، أو null إن لم
+     * تصل الصورة ولا وقتها بعد. الصورة التالفة تظهر تنبيهًا نصيًا
+     * بدل كسر الشاشة، والوقت وحده يُعرض إن غابت الصورة.
+     */
+    private fun proofPhotoBlock(title: String, base64: String, atMillis: Long): View? {
+        if (base64.isBlank() && atMillis <= 0L) return null
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        block.addView(tv(title, 15f, Design.INK, bold = true))
+        if (atMillis > 0L) {
+            block.addView(tv("وقت الالتقاط: ${formatDate(atMillis)}", 12f, Design.MUTED))
+        }
+        val bitmap = if (base64.isBlank()) null else decodeProofPhoto(base64)
+        if (bitmap != null) {
+            val image = ImageView(this).apply {
+                setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = true
+                background = Design.card(this@MainActivity, 16, Design.SAND)
+                // clipToOutline متاحة من API 21، فتعمل على minSdk 24.
+                clipToOutline = true
+                contentDescription = title
+            }
+            block.addView(
+                image,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(240)
+                ).apply { topMargin = dp(8) }
+            )
+        } else if (base64.isNotBlank()) {
+            block.addView(tv("تعذّرت قراءة الصورة المرفقة.", 13f, Design.RED))
+        }
+        return block
+    }
 
     private fun statusChip(status: OrderStatus): TextView {
         val (bg, fg) = when (status) {
@@ -1092,7 +1168,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** تفاصيل طلب وارد: العميل والأصناف والمبالغ والخريطة والمراحل والأزرار. */
+    /** تفاصيل طلب وارد: العميل والأصناف والمبالغ والخريطة والمراحل وصورتا الإثبات والأزرار. */
     private fun orderDetailScreen(serverId: String): View {
         screenKind = "orderDetail"
         val order = incomingOrders.firstOrNull { it.serverId == serverId }
@@ -1251,6 +1327,22 @@ class MainActivity : Activity() {
             }
         }
         body.addView(stagesCard, fullWidth(stagesCard))
+
+        // صورتا إثبات الاستلام والتسليم من المندوب مع وقتيهما،
+        // ولا يظهر القسم إلا عند وصول إحداهما على الأقل.
+        val pickupPhotoBlock = proofPhotoBlock(
+            "صورة إثبات الاستلام", order.pickupPhoto, order.pickupPhotoAt
+        )
+        val deliveryPhotoBlock = proofPhotoBlock(
+            "صورة إثبات التسليم", order.deliveryPhoto, order.deliveryPhotoAt
+        )
+        if (pickupPhotoBlock != null || deliveryPhotoBlock != null) {
+            body.addView(sectionTitle("صور إثبات الاستلام والتسليم"))
+            val photosCard = cardBox()
+            pickupPhotoBlock?.let { photosCard.addView(it, fullWidth(it)) }
+            deliveryPhotoBlock?.let { photosCard.addView(it, fullWidth(it)) }
+            body.addView(photosCard, fullWidth(photosCard))
+        }
 
         val nextLabel = ProviderLogic.nextActionLabel(order.status)
         if (nextLabel != null) {
@@ -1986,7 +2078,7 @@ class MainActivity : Activity() {
         aboutTexts.addView(
             tv("خدماتنا — تطبيق مقدم الخدمة", 15f, Design.INK, bold = true)
         )
-        aboutTexts.addView(tv("الإصدار 1.0.1", 12f, Design.MUTED))
+        aboutTexts.addView(tv("الإصدار 1.0.2", 12f, Design.MUTED))
         aboutRow.addView(
             aboutTexts,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)

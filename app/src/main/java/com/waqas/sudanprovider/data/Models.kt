@@ -141,7 +141,13 @@ data class Order(
     var courierLat: Double = 0.0,
     var courierLng: Double = 0.0,
     var courierUpdatedAt: Long = 0L,
-    var courierArrivedAt: Long = 0L
+    var courierArrivedAt: Long = 0L,
+    // صورتا إثبات الاستلام والتسليم كما يكتبهما تطبيق التوصيل:
+    // Base64 لصورة JPEG ووقت التقاطها millis، فارغة/صفر قبل حدوثها.
+    var pickupPhoto: String = "",
+    var pickupPhotoAt: Long = 0L,
+    var deliveryPhoto: String = "",
+    var deliveryPhotoAt: Long = 0L
 ) {
     /** طلب من مقدم خدمة حقيقي على الخادم، لا من البيانات التجريبية. */
     val isRealProviderOrder: Boolean get() = providerId.isNotBlank()
@@ -154,6 +160,10 @@ data class Order(
         get() = courierId.isNotBlank() || courierName.isNotBlank()
     val hasCourierLocation: Boolean
         get() = GeoPoint(courierLat, courierLng).isValid
+    val hasPickupPhoto: Boolean
+        get() = pickupPhoto.isNotBlank() || pickupPhotoAt > 0L
+    val hasDeliveryPhoto: Boolean
+        get() = deliveryPhoto.isNotBlank() || deliveryPhotoAt > 0L
 
     /**
      * الحالة الفعلية المعروضة. طلبات الخادم والمقدمين الحقيقيين
@@ -264,6 +274,14 @@ object OrderLogic {
             field(order.courierLng)
             field(order.courierUpdatedAt)
             field(order.courierArrivedAt)
+            // الصورتان Base64 طويلتان: طولهما وبصمتهما يكفيان لرصد
+            // وصولهما أو تبدلهما دون تضخيم نص البصمة كل تحديث.
+            field(order.pickupPhoto.length)
+            field(order.pickupPhoto.hashCode())
+            field(order.pickupPhotoAt)
+            field(order.deliveryPhoto.length)
+            field(order.deliveryPhoto.hashCode())
+            field(order.deliveryPhotoAt)
         }
         return builder.toString()
     }

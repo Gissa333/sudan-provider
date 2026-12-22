@@ -142,6 +142,18 @@ class UnifiedModelTest {
                 base + realOrder(OrderStatus.PENDING).copy(serverId = "doc-2")
             )
         )
+        // وصول صورة إثبات الاستلام تغير فعلي يعيد رسم التفاصيل.
+        assertNotEquals(
+            fingerprint,
+            OrderLogic.ordersFingerprint(
+                listOf(
+                    realOrder(OrderStatus.PENDING).apply {
+                        pickupPhoto = "/9j/4AAQSkZJRg=="
+                        pickupPhotoAt = 1_700_000_800_000L
+                    }
+                )
+            )
+        )
         // انتقال حرف بين حقلين متجاورين لا يلتبس بفضل أطوال الحقول.
         assertNotEquals(
             OrderLogic.ordersFingerprint(
@@ -184,6 +196,10 @@ class UnifiedModelTest {
         val order = realOrder(OrderStatus.ON_THE_WAY).apply {
             pickedUpAt = 1_700_000_660_000L
             onTheWayAt = 1_700_000_700_000L
+            pickupPhoto = "/9j/4AAQSkZJRgABAQAAAQABAAD"
+            pickupPhotoAt = 1_700_000_660_000L
+            deliveryPhoto = "/9j/4AAQSkZJRgABAQAAAQABAAC"
+            deliveryPhotoAt = 1_700_000_900_000L
         }
         val fields = FirestoreJson.orderToFields(order, "customer-uid-1")
         // كل حقول النموذج الموحد مكتوبة بقيمها وأنواعها.
@@ -199,6 +215,10 @@ class UnifiedModelTest {
         assertEquals(6_500L, fields["total"])
         assertEquals("on_the_way", fields["status"])
         assertEquals("courier-uid-1", fields["courierId"])
+        assertEquals(order.pickupPhoto, fields["pickupPhoto"])
+        assertEquals(order.pickupPhotoAt, fields["pickupPhotoAt"])
+        assertEquals(order.deliveryPhoto, fields["deliveryPhoto"])
+        assertEquals(order.deliveryPhotoAt, fields["deliveryPhotoAt"])
         assertEquals(15.60, fields["courierLat"] as Double, 0.0001)
 
         val decoded = FirestoreJson.decodeFields(FirestoreJson.encodeFields(fields))
@@ -214,6 +234,12 @@ class UnifiedModelTest {
         assertEquals(order.readyAt, restored.readyAt)
         assertEquals(order.pickedUpAt, restored.pickedUpAt)
         assertEquals(order.onTheWayAt, restored.onTheWayAt)
+        assertEquals(order.pickupPhoto, restored.pickupPhoto)
+        assertEquals(order.pickupPhotoAt, restored.pickupPhotoAt)
+        assertEquals(order.deliveryPhoto, restored.deliveryPhoto)
+        assertEquals(order.deliveryPhotoAt, restored.deliveryPhotoAt)
+        assertTrue(restored.hasPickupPhoto)
+        assertTrue(restored.hasDeliveryPhoto)
         assertTrue(restored.isRealProviderOrder)
         assertTrue(restored.hasCourierLocation)
     }
@@ -242,6 +268,12 @@ class UnifiedModelTest {
         assertEquals("الخرطوم — الرياض", restored.address)
         assertEquals(1, restored.lines.size)
         assertFalse(restored.isRealProviderOrder)
+        assertEquals("", restored.pickupPhoto)
+        assertEquals(0L, restored.pickupPhotoAt)
+        assertEquals("", restored.deliveryPhoto)
+        assertEquals(0L, restored.deliveryPhotoAt)
+        assertFalse(restored.hasPickupPhoto)
+        assertFalse(restored.hasDeliveryPhoto)
     }
 
     @Test
