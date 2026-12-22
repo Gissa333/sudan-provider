@@ -11,8 +11,8 @@ android {
         applicationId = "com.waqas.sudanprovider"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }
 
@@ -121,9 +121,8 @@ val generateNotificationTone by tasks.registering {
     outputs.upToDateWhen { false }
     doLast { writeNotificationTone(notificationToneFile) }
 }
-tasks.matching {
-    it.name == "preBuild" ||
-        it.name.endsWith("Resources") ||
-        it.name.contains("LocalResources") ||
-        it.name.contains("SourceSetPaths")
-}.configureEach { dependsOn(generateNotificationTone) }
+tasks.configureEach {
+    if (name != "generateNotificationTone") {
+        dependsOn(generateNotificationTone)
+    }
+}
