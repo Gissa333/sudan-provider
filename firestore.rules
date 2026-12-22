@@ -605,7 +605,7 @@ service cloud.firestore {
                 && request.resource.data.prescriptionPhoto.size() <= 409600
                 && (request.resource.data.prescriptionPhoto == ''
                     || request.resource.data.get('serviceType', '')
-                         == 'pharmacy'))
+                         == 'pharmacy')))
         // العميل يبدأ البروتوكول فقط: لا سعر اتفاق ولا سعر
         // مؤكد ولا بديل ولا ملاحظة توفر ولا سائق عند الإنشاء.
         && request.resource.data.get('agreementPrice', 0) == 0
